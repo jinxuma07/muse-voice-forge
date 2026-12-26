@@ -71,7 +71,7 @@ speech:
 singing:
   # 1. 唱歌净集提纯与 CAM++ 显微清洗参数
   sample_rate: 32000
-  # 离线人声分离模型（训练提纯推荐 BS-RoFormer；部署端轻量化使用 Inst_HQ_3）
+  # 离线人声分离模型（训练提纯推荐 BS-RoFormer；部署端轻量化默认 UVR_MDXNET_KARA_2 + Kim_Vocal_2 + UVR-De-Echo-Aggressive）
   train_vocal_sep_model: "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
   train_dereverb_model: "Reverb_HQ_By_FoxJoy.onnx"
   # 逐切片声纹清洗阈值与防尖频谱质心上限（Hz）
@@ -104,7 +104,5 @@ deploy:
   singing_bin_name: "muse-sing"
   # 本地私人歌库路径（优先于所有在线搜索）
   local_song_library: "$HOME/muse_songs"
-  # 是否允许 --full 尝试公开、无 DRM、免登录的视频音频搜索源（遇 DRM/登录墙/验证立即跳过并回退）
+  # 是否允许 --full 尝试公开、无 DRM、免登录的官方纯音频搜索源（自动屏蔽 MV/演唱会，遇 DRM/登录墙立即回退）
   enable_public_full_search: true
-  # 超过该时长（秒）的整首歌曲默认跳过二次去混响以缩短纯 CPU 耗时
-  long_song_fast_threshold_sec: 60

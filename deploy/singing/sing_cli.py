@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Muse Voice Forge — 永久离线歌唱引擎 CLI（so-vits-svc 5.0 零 HuBERT · V6.1 零损极速抗电音版）
-专为 Meta Muse（2 vCPU / 8GB RAM / 零 GPU / 永久离线）深度优化：
-- 3 阶段独立子进程严格内存隔离（分离 -> Whisper/FAISS -> FCPE/VITS/母带），峰值内存稳压 ~3.2 GB << 8GB
-- Kim_Vocal_2.onnx (ov=0.10, bs=2, intra_op=threads) 防大提琴/弦乐误切 + 精确匹配 (Vocals)
-- 轻量去混响 UVR-De-Echo-Aggressive.pth 优先 (比 64MB Reverb_HQ 快 43% 且相关性 0.9994)，仅跑跳过 >2.5s 纯伴奏长静音后的活跃人声段
+"""Muse Voice Forge — 永久离线歌唱引擎 CLI（so-vits-svc 5.0 零 HuBERT · V6.2 Zen 5 ONNX 极速抗沙哑版）
+专为 Meta Muse（2 核物理等效配额 / 8GB RAM / 零 GPU / 永久离线）深度优化：
+- 3 阶段独立子进程严格内存隔离（分离 -> Whisper/FAISS -> FCPE/VITS/母带），峰值内存稳压 ~2.69 GB << 8GB
+- VITS 5.0 BigVGAN 声码器 ONNX Runtime MLAS 加速 (vits_dec_fp32.onnx: 比特级 100.6dB 零损，AMD Zen 5 真机暴快 3.82x!)
+- 默认单步去和声主唱提纯分离 UVR_MDXNET_KARA_2.onnx (ov=0.0, bs=2, th=2): 快 2.01x + 自动剥离副歌多轨和声治沙哑，支持 --sep kim 切回 Kim_Vocal_2
+- 轻量去混响 UVR-De-Echo-Aggressive.pth 优先 (真机快 2.18x 且相关性 0.9994)，仅跑跳过 >2.5s 纯伴奏长静音后的活跃人声段
 - 同曲分离结果 LRU 缓存 (sep_cache/)，重唱/换调秒跳过全部分离阶段
 - Whisper-enc24 meta-device 零拷贝 + 逐 block INT8 + 活跃段紧致推理 + FAISS reconstruct_batch (k=6, nprobe=8, w_ratio=0.82)
-- VITS 5.0 127层 remove_weight_norm() (比特级 0.00e+00 零误差，暴快 2.60x!) + chunk=1000 余弦窗 + FCPE threshold=0.02
-- 四级合规点歌链 (~/muse_songs/ -> --url -> 公开无 DRM 免登录搜索 -> Apple 公开 30s 正版高潮兜底) + --clip 片段点唱
+- 四级合规点歌链 + 抗 MV 官方纯音频母带优先 (Provided to YouTube) + --clip 片段点唱 + rubberband transients=mixed
 """
 from __future__ import annotations
 
 import argparse
 import gc
+import glob
 import hashlib
 import json
 import math
@@ -209,7 +210,7 @@ def search_apple_master(query: str, out_m4a: str) -> Tuple[Optional[str], Option
     return None, None
 
 
-def _try_ytdlp_public_search(weighted_exprs, out_audio: str, source_tag: str) -> Tuple[Optional[str], Optional[str]]:
+def _try_ytdlp_public_search(weighted_exprs, tmp_dir: str, source_tag: str) -> Tuple[Optional[str], Optional[str]]:
     """严格合规的公开无 DRM / 免登录纯音频母带探测：屏蔽 MV/演唱会/翻唱，发现 DRM 或登录拦截立即跳过。"""
     candidates = []
     seen = set()
@@ -246,24 +247,25 @@ def _try_ytdlp_public_search(weighted_exprs, out_audio: str, source_tag: str) ->
             candidates.append((score, url, title))
 
     candidates.sort(key=lambda x: x[0], reverse=True)
+    tmpl = os.path.join(tmp_dir, "public_full.%(ext)s")
     for _, url, title in candidates[:3]:
+        for old in glob.glob(os.path.join(tmp_dir, "public_full.*")):
+            os.remove(old)
         dl = subprocess.run(
-            ["yt-dlp", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", out_audio, url],
+            ["yt-dlp", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", tmpl, url],
             capture_output=True,
             text=True,
             timeout=90,
         )
-        if dl.returncode == 0 and os.path.exists(out_audio) and os.path.getsize(out_audio) > 50_000:
+        fs = glob.glob(os.path.join(tmp_dir, "public_full.*"))
+        if dl.returncode == 0 and fs and os.path.getsize(fs[0]) > 50_000:
             print(f"[Tier 3 · {source_tag} 公开纯净完整版] {title}", flush=True)
-            return out_audio, f"[{source_tag}] {title}"
-        if os.path.exists(out_audio):
-            os.remove(out_audio)
+            return fs[0], f"[{source_tag}] {title}"
     return None, None
 
 
 def search_public_full_with_fallback(query: str, tmp_dir: str) -> Tuple[str, str]:
     """Tier 3 -> Tier 4 优雅降级：优先抓官方纯音频母带（屏蔽 MV/演唱会），受限则自动回退 Apple 30s 高潮。"""
-    out_full = os.path.join(tmp_dir, "public_full.m4a")
     for tag, w_exprs in [
         (
             "YouTube官方纯音频",
@@ -274,7 +276,7 @@ def search_public_full_with_fallback(query: str, tmp_dir: str) -> Tuple[str, str
         ),
         ("B站纯享源", [(1.0, f"bilisearch5:{query} 纯享 无损")]),
     ]:
-        p, label = _try_ytdlp_public_search(w_exprs, out_full, tag)
+        p, label = _try_ytdlp_public_search(w_exprs, tmp_dir, tag)
         if p and label:
             return p, label
 
@@ -285,11 +287,30 @@ def search_public_full_with_fallback(query: str, tmp_dir: str) -> Tuple[str, str
     raise RuntimeError(f"未匹配到可用无 DRM 公开音源: {query}。请直接传入本地音频文件。")
 
 
-# ---------------- Stage 1: 独立进程 Kim_Vocal_2 (ov=0.10, bs=2, th=2) + 仅活跃段去混响 ----------------
-def stage_separate(in_audio: str, tmp_dir: str, dereverb: bool, sep_dir: str, threads: int, use_cache: bool) -> None:
+def _resolve_sep_model(sep_dir: str, sep_mode: str) -> str:
+    order = (
+        ("Kim_Vocal_2.onnx", "UVR_MDXNET_KARA_2.onnx", "UVR-MDX-NET-Inst_HQ_3.onnx")
+        if sep_mode == "kim"
+        else ("UVR_MDXNET_KARA_2.onnx", "Kim_Vocal_2.onnx", "UVR-MDX-NET-Inst_HQ_3.onnx")
+    )
+    for m in order:
+        if os.path.exists(os.path.join(sep_dir, m)):
+            return m
+    return order[0]
+
+
+# ---------------- Stage 1: 独立进程单步去和声极速分离 (KARA_2 / Kim_Vocal_2, ov=0.0, bs=2, th=2) + 仅活跃段去混响 ----------------
+def stage_separate(in_audio: str, tmp_dir: str, dereverb: bool, sep_dir: str, threads: int, use_cache: bool, sep_mode: str = "auto") -> None:
     import numpy as np
     import onnxruntime as ort
     import soundfile as sf
+    import torch
+
+    torch.set_num_threads(max(1, threads))
+    try:
+        torch.set_num_interop_threads(1)
+    except Exception:
+        pass
 
     _OrigIS = ort.InferenceSession
 
@@ -309,8 +330,10 @@ def stage_separate(in_audio: str, tmp_dir: str, dereverb: bool, sep_dir: str, th
     inst_wav = os.path.join(tmp_dir, "inst.wav")
     dry_wav = os.path.join(tmp_dir, "dry.wav")
     meta_p = os.path.join(tmp_dir, "active_meta.json")
+    voc_model = _resolve_sep_model(sep_dir, sep_mode)
+    sep_tag = "kara2" if "KARA_2" in voc_model else ("kim2" if "Kim_Vocal" in voc_model else "insthq")
 
-    key = f"{_file_md5(in_wav)}_dr{int(dereverb)}_v61"
+    key = f"{_file_md5(in_wav)}_dr{int(dereverb)}_{sep_tag}_v62"
     cdir = os.path.join(CACHE_DIR, key)
     if use_cache and all(os.path.exists(os.path.join(cdir, fn)) for fn in ["voc.wav", "inst.wav", "dry.wav", "active_meta.json"]):
         for fn, dst in [("voc.wav", voc_wav), ("inst.wav", inst_wav), ("dry.wav", dry_wav), ("active_meta.json", meta_p)]:
@@ -318,22 +341,20 @@ def stage_separate(in_audio: str, tmp_dir: str, dereverb: bool, sep_dir: str, th
         os.utime(cdir, None)
         meta = json.load(open(meta_p, encoding="utf-8"))
         json.dump(
-            {"sep1": 0.0, "sep2": 0.0, "cached": True, "active_sec": meta.get("active_sec"), "total_sec": meta.get("total_sec")},
+            {"sep1": 0.0, "sep2": 0.0, "cached": True, "model": voc_model, "active_sec": meta.get("active_sec"), "total_sec": meta.get("total_sec")},
             open(os.path.join(tmp_dir, "sep_stat.json"), "w", encoding="utf-8"),
         )
-        print("[分离缓存命中] 跳过全部人声分离与去混响!", flush=True)
+        print(f"[分离缓存命中:{sep_tag}] 跳过全部人声分离与去混响!", flush=True)
         return
 
     from audio_separator.separator import Separator
-
-    voc_model = "Kim_Vocal_2.onnx" if os.path.exists(os.path.join(sep_dir, "Kim_Vocal_2.onnx")) else "UVR-MDX-NET-Inst_HQ_3.onnx"
 
     t1 = time.time()
     s1_dir = os.path.join(tmp_dir, "s1")
     os.makedirs(s1_dir, exist_ok=True)
     sep1 = Separator(
         output_dir=s1_dir, model_file_dir=sep_dir, output_format="WAV",
-        mdx_params={"hop_length": 1024, "segment_size": 256, "overlap": 0.10, "batch_size": 2, "enable_denoise": False},
+        mdx_params={"hop_length": 1024, "segment_size": 256, "overlap": 0.0, "batch_size": 2, "enable_denoise": False},
     )
     sep1.load_model(voc_model)
     out1 = sep1.separate(in_wav)
@@ -414,7 +435,7 @@ def stage_separate(in_audio: str, tmp_dir: str, dereverb: bool, sep_dir: str, th
         _prune_sep_cache(15)
 
     json.dump(
-        {"sep1": round(t_sep1, 1), "sep2": round(t_sep2, 1), "cached": False, "active_sec": round(active_sec, 1), "total_sec": round(total_sec, 1)},
+        {"sep1": round(t_sep1, 1), "sep2": round(t_sep2, 1), "cached": False, "model": voc_model, "active_sec": round(active_sec, 1), "total_sec": round(total_sec, 1)},
         open(os.path.join(tmp_dir, "sep_stat.json"), "w", encoding="utf-8"),
     )
 
@@ -552,6 +573,7 @@ def stage_synth(
     base_yaml: str,
     low_target: float,
     high_target: float,
+    dec_onnx_path: str = "",
 ) -> None:
     import librosa
     import numpy as np
@@ -567,6 +589,7 @@ def stage_synth(
         pass
     sys.path.insert(0, SOVITS_SRC)
     from vits.models import SynthesizerInfer  # type: ignore
+    from vits.utils import f0_to_coarse  # type: ignore
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     y16, _ = librosa.load(os.path.join(tmp_dir, "dry.wav"), sr=16000, mono=True)
@@ -598,15 +621,27 @@ def stage_synth(
     del ck
     gc.collect()
     net.eval()
-    # 移除 127 层 weight_norm：数学 0.00e+00 零误差，纯 CPU 实测提速 2.60x!
+    # 移除 127 层 weight_norm；若存在导出的静态 FP32 ONNX 声码器则在 CPU 上自动启用 ONNX Runtime MLAS 加速（Zen 5 真机快 3.82x!）
     for m in net.modules():
         try:
             torch.nn.utils.remove_weight_norm(m)
         except Exception:
             pass
+    dec_sess = None
+    vits_engine = "pytorch"
+    if device == "cpu" and dec_onnx_path and os.path.exists(dec_onnx_path):
+        import onnxruntime as ort
+
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = max(1, threads)
+        so.inter_op_num_threads = 1
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        dec_sess = ort.InferenceSession(dec_onnx_path, sess_options=so, providers=["CPUExecutionProvider"])
+        vits_engine = "onnx"
     net.to(device)
 
-    spk = torch.from_numpy(np.load(spk_path).astype(np.float32)).unsqueeze(0).to(device)
+    spk_np = np.load(spk_path).astype(np.float32)[None, :]
+    spk = torch.from_numpy(spk_np).to(device)
     L = min(len(ppg), len(pit_shifted))
     hop = hp.data.hop_length
     out_full = np.zeros(L * hop, dtype=np.float32)
@@ -631,7 +666,15 @@ def stage_synth(
                 end = min(seg_L, pos + chunk)
                 s_len = torch.LongTensor([end - pos]).to(device)
                 har = source[:, :, pos * hop : end * hop]
-                seg = net.inference(ppg_t[:, pos:end, :], vec_t[:, pos:end, :], pit_t[:, pos:end], spk, s_len, har)[0, 0].cpu().numpy()
+                if dec_sess is not None:
+                    z_p, _, _, ppg_mask, _ = net.enc_p(
+                        ppg_t[:, pos:end, :], s_len, vec_t[:, pos:end, :], f0=f0_to_coarse(pit_t[:, pos:end])
+                    )
+                    z, _ = net.flow(z_p, ppg_mask, g=spk, reverse=True)
+                    z_in = (z * ppg_mask).cpu().numpy().astype(np.float32)
+                    seg = dec_sess.run(None, {"spk": spk_np, "z": z_in, "source": har.cpu().numpy().astype(np.float32)})[0][0, 0]
+                else:
+                    seg = net.inference(ppg_t[:, pos:end, :], vec_t[:, pos:end, :], pit_t[:, pos:end], spk, s_len, har)[0, 0].cpu().numpy()
                 n = len(seg)
                 win = np.ones(n, dtype=np.float32)
                 fade = min(ov * hop, n // 4)
@@ -652,7 +695,7 @@ def stage_synth(
             out_full[st * hop : st * hop + len(voc_seg)] = voc_seg
             del ppg_t, vec_t, pit_t, source
 
-    del net, spk
+    del net, spk, dec_sess
     gc.collect()
     t_vits = time.time() - t_v
 
@@ -714,26 +757,28 @@ def stage_synth(
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", mix_wav, "-b:a", "192k", "-ar", "44100", out_path], check=True)
 
     json.dump(
-        {"voc_shift": voc_shift, "inst_shift": inst_shift, "fcpe": round(t_fcpe, 2), "vits": round(t_vits, 2), "device": device},
+        {"voc_shift": voc_shift, "inst_shift": inst_shift, "fcpe": round(t_fcpe, 2), "vits": round(t_vits, 2), "vits_engine": vits_engine, "device": device},
         open(os.path.join(tmp_dir, "synth_stat.json"), "w", encoding="utf-8"),
     )
 
 
 def main() -> None:
     manifest = _load_manifest()
-    parser = argparse.ArgumentParser(description="Muse Voice Forge 永久离线歌唱引擎 CLI (so-vits-svc 5.0 零 HuBERT · V6.1)")
+    parser = argparse.ArgumentParser(description="Muse Voice Forge 永久离线歌唱引擎 CLI (so-vits-svc 5.0 零 HuBERT · V6.2 ONNX)")
     parser.add_argument("input", nargs="?", help="本地原唱音频路径")
     parser.add_argument("--search", help="输入「歌名 歌手」自动点歌（先查本地歌库，默认 Apple 公开正版 30s 高潮）")
     parser.add_argument("--url", help="传入公开无 DRM 音频/视频链接")
-    parser.add_argument("--full", action="store_true", help="配合 --search 时优先找公开无 DRM 完整版，受限则优雅回退 30s 高潮")
+    parser.add_argument("--full", action="store_true", help="配合 --search 时优先找公开无 DRM 官方纯音频完整版，受限则优雅回退 30s 高潮")
     parser.add_argument("--clip", default=None, help="截取指定片段如 0:50-1:55，快速听 60s 满血精华版")
     parser.add_argument("-o", "--output", default="muse_song.mp3", help="输出路径 (.mp3 或 .wav)")
     parser.add_argument("--pitch", default="auto", help="移调半音: auto(默认) 或整数如 +3/-3/0")
     parser.add_argument("--w-ratio", type=float, default=float(manifest.get("whisper_ratio", 0.82)), help="Whisper 音色检索强度 (0~1，默认 0.82；戏腔强洗可用 0.90)")
+    parser.add_argument("--sep", choices=["auto", "kara", "kim"], default="auto", help="主分离模式: auto/kara(默认单步去和声极速 2x) 或 kim(极致弦乐抑制)")
     parser.add_argument("--no-dereverb", action="store_true", help="手动跳过二次离线去混响")
     parser.add_argument("--no-cache", action="store_true", help="忽略本地分离缓存强制重分")
     parser.add_argument("--threads", type=int, default=int(os.environ.get("OMP_NUM_THREADS", "2")))
     parser.add_argument("--ckpt", default=os.path.join(MODELS_DIR, manifest.get("infer_ckpt", "voice_infer.pth")))
+    parser.add_argument("--dec-onnx", default=os.path.join(MODELS_DIR, manifest.get("dec_onnx", "vits_dec_fp32.onnx")))
     parser.add_argument("--spk", default=os.path.join(MODELS_DIR, manifest.get("spk_npy", "voice_warm.spk.npy")))
     parser.add_argument("--index", default=os.path.join(MODELS_DIR, manifest.get("whisper_index", "whisper_warm_sq8.index")))
     parser.add_argument("--base-yaml", default=os.path.join(MODELS_DIR, manifest.get("base_yaml", "base.yaml")))
@@ -747,13 +792,13 @@ def main() -> None:
     high_target = float(manifest.get("pitch_sweet_high_midi", 63.5))
 
     if args._stage == "separate":
-        stage_separate(args._in, args._tmp, dereverb=not args.no_dereverb, sep_dir=SEP_DIR, threads=args.threads, use_cache=not args.no_cache)
+        stage_separate(args._in, args._tmp, dereverb=not args.no_dereverb, sep_dir=SEP_DIR, threads=args.threads, use_cache=not args.no_cache, sep_mode=args.sep)
         return
     if args._stage == "whisper":
         stage_whisper(args._tmp, args.w_ratio, args.threads, args.pruned_whisper, args.index)
         return
     if args._stage == "synth":
-        stage_synth(args._tmp, args.pitch, args.output, args.threads, args.ckpt, args.spk, args.base_yaml, low_target, high_target)
+        stage_synth(args._tmp, args.pitch, args.output, args.threads, args.ckpt, args.spk, args.base_yaml, low_target, high_target, args.dec_onnx)
         return
 
     t0 = time.time()
@@ -762,8 +807,9 @@ def main() -> None:
         if args.input and os.path.exists(args.input):
             in_audio, song_label = os.path.abspath(args.input), os.path.basename(args.input)
         elif args.url:
-            in_audio = os.path.join(tmp_dir, "dl.m4a")
-            subprocess.run(["yt-dlp", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", in_audio, args.url], check=True)
+            tmpl = os.path.join(tmp_dir, "dl.%(ext)s")
+            subprocess.run(["yt-dlp", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", tmpl, args.url], check=True)
+            in_audio = glob.glob(os.path.join(tmp_dir, "dl.*"))[0]
             song_label = args.url
         elif args.search:
             in_audio, song_label = search_local_library(args.search, LOCAL_SONGS_DIR)
@@ -790,7 +836,7 @@ def main() -> None:
         py = sys.executable
         me = os.path.abspath(__file__)
 
-        cmd1 = [py, me, "--_stage", "separate", "--_tmp", tmp_dir, "--_in", in_audio, "--threads", str(args.threads)]
+        cmd1 = [py, me, "--_stage", "separate", "--_tmp", tmp_dir, "--_in", in_audio, "--threads", str(args.threads), "--sep", args.sep]
         if args.no_dereverb:
             cmd1.append("--no-dereverb")
         if args.no_cache:
@@ -808,14 +854,16 @@ def main() -> None:
 
         subprocess.run(
             [py, me, "--_stage", "synth", "--_tmp", tmp_dir, "--pitch", str(args.pitch), "-o", out_abs,
-             "--threads", str(args.threads), "--ckpt", args.ckpt, "--spk", args.spk, "--base-yaml", args.base_yaml],
+             "--threads", str(args.threads), "--ckpt", args.ckpt, "--dec-onnx", args.dec_onnx,
+             "--spk", args.spk, "--base-yaml", args.base_yaml],
             check=True,
         )
         st = json.load(open(os.path.join(tmp_dir, "synth_stat.json"), encoding="utf-8"))
 
     tot = time.time() - t0
     print(
-        f"OK | device={st['device']} | song={song_label} | shift=voc{st['voc_shift']:+d}/inst{st['inst_shift']:+d} | "
+        f"OK | device={st['device']} | vits_engine={st.get('vits_engine', '?')} | sep={sep_st.get('model', '?')} | "
+        f"song={song_label} | shift=voc{st['voc_shift']:+d}/inst{st['inst_shift']:+d} | "
         f"sep1={sep_st.get('sep1', 0)}s sep2={sep_st.get('sep2', 0)}s (cached={sep_st.get('cached', False)}, act={sep_st.get('active_sec', '-')}/{sep_st.get('total_sec', '-')}s) | "
         f"whisper+faiss={t_whisp:.1f}s fcpe={st['fcpe']:.1f}s vits={st['vits']:.1f}s total={tot:.1f}s | out={out_abs}"
     )

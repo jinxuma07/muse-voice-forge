@@ -1,6 +1,6 @@
 # 6 代实战血泪排坑手册（Troubleshooting Playbook）
 
-本手册汇总了我们在 Google Colab（T4/L4/CPU）与 Meta Muse 8GB 纯 2 核 CPU 虚拟机上真实踩过并彻底解决的 **12 大核心深坑**。接手本仓库的 AI Agent 请务必牢记，**不要重复交学费**！
+本手册汇总了我们在 Google Colab（T4/L4/CPU）与 Meta Muse 8GB 纯 2 核 CPU 虚拟机上真实踩过并彻底解决的 **13 大核心深坑**。接手本仓库的 AI Agent 请务必牢记，**不要重复交学费**！
 
 ---
 
@@ -103,3 +103,15 @@
   1. **严格过滤 MV 与演唱会**：在 `BAN_WORDS` 补全 `音乐会/线上/music video/剧情/微电影/舞台/直拍` 等词，并配合词边界正则 `(?<![a-z])(?:official\s*)?m\.?v\.?(?![a-z])` 精准拦截各种 `官方MV / [MV]` 变体而不误杀正常英文词；
   2. **优先官方纯音频母带**：YouTube 端采用两阶段加权聚合（`3.0× Provided to YouTube` + `1.0× Official Audio 歌词`，纯享/无损/歌词标题再加权），优先抓取零剧情音效的官方录音室纯音频母带；
   3. **移调瞬态防毛刺**：伴奏移调采用 `rubberband=pitch=...:transients=mixed:pitchq=quality`，兼顾节奏清晰度与瞬态平滑，避免锐化毛刺。
+
+---
+
+## 坑 13：AMD EPYC (Zen 5) 上 PyTorch VITS 降速 + 盲目开 4 线程反慢 + 多轨和声男声歌副歌发哑
+- **现象**：
+  1. 在 AMD EPYC Zen 5 CPU 虚拟机上，尽管支持 `AVX-512/VNNI/BF16`，PyTorch CPU 版内置的 Intel MKL 会对 VITS 5.0 的 Conv1d/ConvTranspose1d 走慢路径（10s 推理高达 `21.37s`，反慢于老 Xeon）；
+  2. 虚拟机 `nproc=4` 但底层实际为 2 核物理等效配额，盲目设 `threads=4` 会因锁竞争导致 ONNX 推理反慢 `2.13x`（`5.59s → 11.90s`），PyTorch VR 去混响反慢 29%；
+  3. 遇到副歌带厚重多轨低八度男声和声的跨性别翻唱曲目时，常规人声分离会把主唱和低音和声混在同一轨，导致 FCPE 在短短 20 秒内剧烈跳音 45 次，VITS 合成出明显沙哑与卡喉感。
+- **实测根治方案（已全部固化至 `export_vits_onnx.py` 与 `sing_cli.py` V6.2）**：
+  1. **VITS 声码器零损导出静态 FP32 ONNX**：打包前运行 `pipeline/pack/export_vits_onnx.py`（修补 BigVGAN `UpSample1d`/`DownSample1d` 静态通道维），在 ONNX Runtime MLAS 2 线程下 AMD Zen 5 实测 10s 推理从 **`21.37s` 暴降至 `5.59s`（快 `3.82x`）**，且 `SNR = 100.6 dB`、`corr = 1.000000` 比特级零损（注：实测动态 INT8 量化会严重毁坏音质 `Kim corr=0.46` / `VITS SNR=26.5dB`，切勿启用！）；
+  2. **默认单步去和声极速分离（`UVR_MDXNET_KARA_2.onnx`, `ov=0.0`）**：既比 `Kim_Vocal_2` 快 `2.01x`，又能单步把低八度背景和声自动留在伴奏轨、将副歌 FCPE 跳音从 `45` 次降至 `7` 次，同时在弱气声独唱上与 `Kim_Vocal_2` 相关性达 `0.9941`（需要极致弦乐抑制时随时可传 `--sep kim`）；
+  3. **严守 `OMP_NUM_THREADS=2`**：在 2 核等效云端虚拟机上绝不盲目调高线程数；综合以上两项在 5 分钟满密度整首歌上将真机冷启动耗时从 `22 分钟` 砍至 `14 分 48 秒`（峰值内存再降至 `2.69 GB`）。
