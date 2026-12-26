@@ -1,0 +1,110 @@
+# ==============================================================================
+# Muse Voice Forge 统一流水线配置模板
+# 复制本文件为 config.yaml 后再按你的目标音色与运行环境修改（config.yaml 已被 .gitignore 忽略）
+# ==============================================================================
+
+project:
+  # 音色唯一英文标识（仅限小写字母、数字和下划线，如 my_voice / luna_cn）
+  voice_id: "my_voice"
+  # 展示名称（写入 Skill 文档和 CLI 提示）
+  display_name: "专属声线"
+  # 要启用的模块：both（说话+唱歌全套）| speech（仅说话）| singing（仅唱歌）
+  mode: "both"
+  # 主要语种（当前深度优化 zh 中文含中英混读；见 docs/dataset-guide.md 了解多语种替换位）
+  language: "zh"
+
+paths:
+  # 工作根目录（Google Colab 示例：/content/drive/MyDrive/Muse_Voice_Forge；本地 Linux GPU 示例：~/muse_voice_forge_work）
+  # 也可通过环境变量 MVF_WORK_DIR 覆盖
+  work_dir: "/content/drive/MyDrive/Muse_Voice_Forge"
+  # 临时高速缓存目录（Colab 推荐放本地 SSD /content/mvf_cache，比直接读写云盘快 10x）
+  cache_dir: "/content/mvf_cache"
+  # 原始说话素材目录（放入干净近麦独白/对话音频 .wav/.m4a/.mp3/.flac）
+  raw_speech_dir: "${work_dir}/raw_materials/speech"
+  # 原始唱歌素材目录（放入无损/高码率录音室独唱歌曲，严禁 Live 现场版）
+  raw_singing_dir: "${work_dir}/raw_materials/singing"
+  # 可选：高音/戏腔/强情感独唱子目录（用于音区分桶加权）
+  raw_singing_expressive_dir: "${work_dir}/raw_materials/singing_expressive"
+  # 外部代码库缓存路径
+  gsv_repo_dir: "${cache_dir}/GPT-SoVITS"
+  sovits5_repo_dir: "${cache_dir}/so-vits-svc-5.0"
+
+compute:
+  # auto | cuda | cpu
+  device: "auto"
+  # 目标部署端（Meta Muse 默认：2 vCPU / 8GB RAM / 无 GPU）
+  target_cpu_threads: 2
+  target_ram_limit_gb: 8.0
+  # 出厂质检硬门禁（超过红线拒绝打包交付）
+  speech_max_rss_gb: 5.8
+  singing_max_rss_gb: 4.2
+
+speech:
+  # 1. 说话净集清洗与零卡顿对齐参数（6 代实测黄金参数）
+  sample_rate: 44100
+  min_clip_sec: 2.2
+  max_clip_sec: 10.5
+  # 超过此毫秒的句内死寂将被切分
+  split_pause_ms: 360
+  # 180~360ms 思考停顿用余弦淡入淡出压缩至 125ms
+  compress_pause_min_ms: 180
+  compress_pause_target_ms: 125
+  # 阿里中文 CAM++ 声纹过滤阈值（低于此分视为串音/杂音剔除）
+  campplus_min_sim: 0.62
+  # ASR 逐字时间戳对齐模型（faster-whisper）
+  whisper_asr_model: "medium"
+  # 2. GPT-SoVITS v2Pro 训练超参（小样本黄金防过拟合配置）
+  s2_epochs: 8
+  s2_save_every_epoch: 2
+  s2_batch_size: 8
+  gpt_epochs: 6
+  gpt_save_every_epoch: 1
+  gpt_batch_size: 8
+  gpt_lr: 0.01
+  # 3. 客观选冠门禁
+  eval_max_long_pause_ms: 250
+  eval_max_silence_ratio: 0.16
+  # 4. 人类盲听拍板后填入最终选定的权重路径（供 pack_speech_for_muse.py 读取）
+  selected_s2_ckpt: ""
+  selected_gpt_ckpt: ""
+
+singing:
+  # 1. 唱歌净集提纯与 CAM++ 显微清洗参数
+  sample_rate: 32000
+  # 离线人声分离模型（训练提纯推荐 BS-RoFormer；部署端轻量化使用 Inst_HQ_3）
+  train_vocal_sep_model: "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+  train_dereverb_model: "Reverb_HQ_By_FoxJoy.onnx"
+  # 逐切片声纹清洗阈值与防尖频谱质心上限（Hz）
+  campplus_min_sim: 0.68
+  warm_max_centroid_hz: 2650.0
+  # 2. so-vits-svc 5.0 零 HuBERT 单轨精训参数
+  zero_hubert: true
+  epochs: 45
+  save_every_epoch: 5
+  batch_size: 10
+  learning_rate: 0.0001
+  # 3. 推理与 FAISS 检索参数
+  whisper_index_type: "IVF256,SQ8"
+  whisper_ratio: 0.90
+  faiss_k: 4
+  # 自动音域甜点（MIDI 音高，默认针对清澈温柔女声；男声或低音女声可在评估后微调）
+  # 中位 MIDI 低于 53.5 升八度；53.5~60.5 同步升调至 sweet_low_target；高于 67.5 同步降调至 sweet_high_target
+  pitch_sweet_low_midi: 62.0
+  pitch_sweet_high_midi: 63.5
+  # 4. 人类盲听拍板后填入最终选定的模型路径（供 pack_singing_for_muse.py 读取）
+  selected_infer_ckpt: ""
+  selected_spk_npy: ""
+  selected_whisper_index: ""
+
+deploy:
+  # 打包后在目标机（如 Meta Muse）永久安装的目录前缀与 CLI 命令名
+  speech_install_dir: "$HOME/muse_voice"
+  singing_install_dir: "$HOME/muse_music"
+  speech_bin_name: "muse-speak"
+  singing_bin_name: "muse-sing"
+  # 本地私人歌库路径（优先于所有在线搜索）
+  local_song_library: "$HOME/muse_songs"
+  # 是否允许 --full 尝试公开、无 DRM、免登录的视频音频搜索源（遇 DRM/登录墙/验证立即跳过并回退）
+  enable_public_full_search: true
+  # 超过该时长（秒）的整首歌曲默认跳过二次去混响以缩短纯 CPU 耗时
+  long_song_fast_threshold_sec: 60

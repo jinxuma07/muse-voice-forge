@@ -1,0 +1,62 @@
+# ============================================================
+# 严格隐私与大文件防护：绝不提交任何个人音频、模型权重或私钥
+# ============================================================
+
+# 1. 个人运行配置（仅提交 config.example.yaml）
+config.yaml
+config.local.yaml
+*.env
+.env*
+
+# 2. 音视频原始素材与切片（严禁上传）
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.opus
+*.aac
+*.mp4
+*.mkv
+*.webm
+raw_materials/
+datasets/
+workspace/
+outputs/
+samples/
+muse_songs/
+
+# 3. 模型权重、声纹向量与索引文件（严禁上传）
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.bin
+*.safetensors
+*.npy
+*.npz
+*.index
+*.faiss
+*.tar.gz
+*.zip
+pretrained_models/
+sep_models/
+deploy_packs/
+
+# 4. 第三方克隆源码与 Python 运行环境
+GPT-SoVITS/
+so-vits-svc-5.0/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# 5. 操作系统与编辑器垃圾文件
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
