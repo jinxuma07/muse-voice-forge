@@ -85,8 +85,8 @@ singing:
   learning_rate: 0.0001
   # 3. 推理与 FAISS 检索参数
   whisper_index_type: "IVF256,SQ8"
-  whisper_ratio: 0.90
-  faiss_k: 4
+  whisper_ratio: 0.82
+  faiss_k: 6
   # 自动音域甜点（MIDI 音高，默认针对清澈温柔女声；男声或低音女声可在评估后微调）
   # 中位 MIDI 低于 53.5 升八度；53.5~60.5 同步升调至 sweet_low_target；高于 67.5 同步降调至 sweet_high_target
   pitch_sweet_low_midi: 62.0

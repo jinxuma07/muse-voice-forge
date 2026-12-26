@@ -30,8 +30,8 @@ from pipeline.common.config_loader import load_config, voice_dirs
 from pipeline.common.rss_gate import run_cpu_rss_gate
 
 ONNX_URLS = {
-    "UVR-MDX-NET-Inst_HQ_3.onnx": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx",
-    "Reverb_HQ_By_FoxJoy.onnx": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Reverb_HQ_By_FoxJoy.onnx",
+    "Kim_Vocal_2.onnx": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx",
+    "UVR-De-Echo-Aggressive.pth": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-De-Echo-Aggressive.pth",
 }
 
 

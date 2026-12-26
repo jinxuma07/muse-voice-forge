@@ -1,6 +1,6 @@
 # 6 代实战血泪排坑手册（Troubleshooting Playbook）
 
-本手册汇总了我们在 Google Colab（T4/L4/CPU）与 Meta Muse 8GB 纯 2 核 CPU 虚拟机上真实踩过并彻底解决的 **10 大核心深坑**。接手本仓库的 AI Agent 请务必牢记，**不要重复交学费**！
+本手册汇总了我们在 Google Colab（T4/L4/CPU）与 Meta Muse 8GB 纯 2 核 CPU 虚拟机上真实踩过并彻底解决的 **12 大核心深坑**。接手本仓库的 AI Agent 请务必牢记，**不要重复交学费**！
 
 ---
 
@@ -84,3 +84,22 @@
 ## 坑 10：`so-vits-svc 5.0` 精简推理源码缺目录 & `np.float` 报错
 - **现象**：只拷贝 `vits/` 和 `whisper/` 时运行报 `ModuleNotFoundError: No module named 'vits_decoder'` 或 `vits_extend`；且新版本 NumPy 移除 `np.float`/`np.int`。
 - **根治方案**：打包时必须同时拷贝 `vits/`、`vits_decoder/`、`vits_extend/`、`whisper/` 四个目录，安装依赖补齐 `transformers==4.46.3` 和 `einops`，并自动将源码内 `np.float`/`np.int` 正则替换为 `np.float64`/`np.int64`。
+
+---
+
+## 坑 11：前奏大提琴误切电音 + VITS 127 层未融合 `weight_norm` 白白慢 2.6 倍
+- **现象**：① 使用 `Inst_HQ_3` 分离带大提琴独奏前奏的抒情歌（如弱气声流行歌）时，低音弦乐容易残留在人声轨导致开头出现电音鬼畜；② `so-vits-svc 5.0` 推理加载后默认保留 127 层 `weight_norm`；③ 为省时间粗暴关闭去混响或加 PPG 时间轴平滑会导致整首歌出现机械电音。
+- **实测根治方案（已全部固化至 `deploy/singing/sing_cli.py` V6.1）**：
+  1. **分离与防误切**：换用 **`Kim_Vocal_2.onnx`**（大提琴抑制比 `Inst_HQ_3` 多压 `9.5 dB`，达 `-69.6 dB`），配合 `overlap=0.10, batch_size=2, intra_op_num_threads=2`（且文件名**必须精确匹配 `(Vocals)`**，切忌用 `"vocal" in f` 误匹配模型名里的 `Vocal`！）；
+  2. **去混响防电音 + 加速**：换用 **`UVR-De-Echo-Aggressive.pth`**（比 64MB `Reverb_HQ` 快 43%，相关性 `0.9994`），并仅对跳过连续 `>2.5s` 纯伴奏长静音后的活跃人声段（前后留 `0.6s` 缓冲）执行去混响、Whisper 与 VITS；
+  3. **VITS 比特级零损提速 `2.60x`**：推理前对 `net.modules()` 遍历执行 `torch.nn.utils.remove_weight_norm(m)`（移除 127 层，实测 `max_diff = 0.00e+00`，10s 推理从 `37.60s → 14.46s`），**且严禁把 `chunk` 缩小到 500 或把 MDX `segment_size` 放大到 512**（实测两者在 2 vCPU 上均会反降速 66%~86%！）；
+  4. **FAISS 咬字平衡**：默认 `w_ratio=0.82, k=6, nprobe=8` + `idx.reconstruct_batch()` 批量向量化重构，既锁音色又避免快速气声吐字变形。
+
+---
+
+## 坑 12：Tier 3 搜歌误抓官方 MV 导致前奏自带剧情音效/电流炸音
+- **现象**：纯按播放量搜公开完整版时，华语老歌排名第一的往往是千万播放量的「官方完整版 MV」。部分老 MV 在开头 0–20 秒自带电影剧情、胶片爆裂或开关门瞬态脉冲（甚至比主歌还响），经伴奏移调（`rubberband transients=crisp`）后极易在前奏听成“一连串电流炸开声”，即使后半段人声完全正常。
+- **根治方案（已固化至 `deploy/singing/sing_cli.py`）**：
+  1. **严格过滤 MV 与演唱会**：在 `BAN_WORDS` 补全 `音乐会/线上/music video/剧情/微电影/舞台/直拍` 等词，并配合词边界正则 `(?<![a-z])(?:official\s*)?m\.?v\.?(?![a-z])` 精准拦截各种 `官方MV / [MV]` 变体而不误杀正常英文词；
+  2. **优先官方纯音频母带**：YouTube 端采用两阶段加权聚合（`3.0× Provided to YouTube` + `1.0× Official Audio 歌词`，纯享/无损/歌词标题再加权），优先抓取零剧情音效的官方录音室纯音频母带；
+  3. **移调瞬态防毛刺**：伴奏移调采用 `rubberband=pitch=...:transients=mixed:pitchq=quality`，兼顾节奏清晰度与瞬态平滑，避免锐化毛刺。
