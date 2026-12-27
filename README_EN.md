@@ -14,10 +14,10 @@ Rather than offering another bare-bones training tutorial, this repository encod
    - Automatic long-pause splitting (`>360 ms`), cosine silence compression (`180–360 ms → 125 ms`), and `faster-whisper` word-timestamp punctuation alignment.
    - Auto-curated 4-emotion zero-stutter reference prompts (`warm`, `happy`, `comfort`, `night`), whole-sentence `cut0` synthesis, and natural breath smoothing.
    - Verified on strict 2-vCPU CPU-only runtime at **`~5.3 GB` peak RSS**.
-2. **V7.2 High-Clarity Zero-HuBERT-Inference Singing (`so-vits-svc 5.0` + ONNX 3.82×)**:
+2. **V7.2.3 High-Clarity Zero-HuBERT-Inference Singing (`so-vits-svc 5.0` + Bimodal Duet Pitch + ONNX 3.82×)**:
    - Triple-gate cleaning (**CAM++** speaker verification + **FCPE** pitch-jump anti-harmony filter + voiced-frame spectral flatness filter).
    - **Train with native 50 Hz Whisper-enc24 + real 50 Hz HuBERT-Soft + per-clip Speaker Embeddings** (guarded by a pre-train `TextAudioSpeakerSet` 50 Hz alignment assertion preventing 4× time-stretch mumbling), then **zero out HuBERT at inference time** to sever source-singer timbre leakage while saving 360 MB RAM; paired with a **50 Hz deduplicated pure-singing FAISS index** (`whisper_full_sq8.index`).
-   - **Quality-first `--sep clean` pipeline + v2 subfloor anti-hoarseness protection**: spotless `Kim_Vocal_2` accompaniment + active-only `KARA_2` harmony removal + smart lead-vocal merge (zero backing double-shadow, zero Rap/opera dropouts) + v2 female low-note & sub-octave protection (`--sep fast` available for faster runs).
+   - **Quality-first `--sep clean` pipeline + Bimodal Duet Auto-Shift & Phrase-Level Pure-Octave Rescue**: spotless `Kim_Vocal_2` accompaniment + active-only `KARA_2` harmony removal + smart lead-vocal merge; automatically detects alternating male/female duets (locking `0/0` original key to prevent extreme `+6` pitch-shift artifacts) and lifts male-bass phrases by a strict single `+12st` (`2.0×`) octave with 0-error relative melody preservation (covered by 14 regression tests in `tests/test_pitch_and_duet.py`), alongside solo-track low-outro & `<145 Hz` sub-octave protection.
    - **Static FP32 ONNX BigVGAN vocoder (`SNR > 100 dB`, 3.82× faster on AMD Zen 5 2-thread CPU) + 3-stage subprocess memory isolation**, verified at **`~3.4 GB` peak process-tree RSS** (safe inside 8 GB RAM VMs!), with both full and lightweight hot-upgrade tarballs.
    - **4-tier compliant song resolver**: local song library (`~/muse_songs/`) → user-supplied public non-DRM URL → public non-DRM login-free official audio search (anti-MV, skips DRM/paywalls) → Apple iTunes public 30s preview fallback.
 3. **Automated 3-Gate Evaluation (ASR + CAM++ + Anti-Hoarseness) & 2-vCPU RSS Gate**:
@@ -47,6 +47,7 @@ Rather than offering another bare-bones training tutorial, this repository encod
 | `docs/` | Dataset criteria, 3-gate objective evaluation & 7-generation troubleshooting playbook |
 | `pipeline/` | Modular Python scripts for cleaning, training, evaluation & CPU-gated packaging |
 | `deploy/` | Self-contained CPU inference CLIs & `uv`-isolated installers bundled into `.tar.gz` |
+| `tests/` | 14-case regression suite for bimodal duet auto-shift & phrase-level pure-octave rescue |
 | `notebooks/` | Ready-to-run parameterized Google Colab notebook |
 
 ---

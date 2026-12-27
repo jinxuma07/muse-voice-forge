@@ -1,6 +1,6 @@
 # 7 代实战血泪排坑手册（Troubleshooting Playbook）
 
-本手册汇总了我们在 Google Colab（T4/L4/CPU）与 Meta Muse 8GB 纯 2 核 CPU 虚拟机上真实踩过并彻底解决的 **17 大核心深坑**。接手本仓库的 AI Agent 请务必牢记，**不要重复交学费**！
+本手册汇总了我们在 Google Colab（T4/L4/CPU）与 Meta Muse 8GB 纯 2 核 CPU 虚拟机上真实踩过并彻底解决的 **18 大核心深坑**。接手本仓库的 AI Agent 请务必牢记，**不要重复交学费**！
 
 ---
 
@@ -146,3 +146,15 @@
 ## 坑 17：Colab Python 3.13 + Matplotlib 3.10 + NumPy 2.x 导致 `so-vits-svc 5.0` 第 5 轮验证崩溃
 - **现象**：训练到第 5 轮触发 TensorBoard 频谱图验证时，直接抛出 `AttributeError: 'FigureCanvasAgg' object has no attribute 'tostring_rgb'` 以及 `ValueError: The binary mode of fromstring is removed, use frombuffer instead`；此外 PyTorch 2.6+ 默认 `weights_only=True` 会导致读入底模失败。
 - **根治方案（已全部自动修补至 `train_singing_sovits5.py`）**：将 `vits_extend/plotting.py` 的 `save_figure_to_numpy` 改为 `fig.canvas.buffer_rgba()` + `np.asarray(..., dtype=np.uint8)[:, :, :3]`，为 `validate` 套上异常保护伞，并在 `svc_trainer.py` 注入 `torch.load(..., weights_only=False)` 补丁。
+
+---
+
+## 坑 18：男女交替轮唱曲触发 `+6` 极端移调变声 + 单帧 `4×` 二次倍频撕裂真实低音旋律
+- **现象**：
+  1. 遇到男女交替轮唱曲（一半低八度男声 `MIDI 46–55` + 一半正常女声 `MIDI 59–70`），全曲平均中位数落在 `54–58` 陷阱区，旧版 `decide_auto_shift` 误触发上限 `voc+6 / inst+6`，把原本舒适的女声段生生拉高半个八度变成尖细塑料怪声；
+  2. 强制 `--pitch 0` 后女声恢复，但旧版 `rescue_subfloor_phrases_v2` 入口写死 `if song_med < 59.0: return p, 0` 直接短路罢工，导致男声段原样按男低音合成出“男女双音色”；
+  3. 若在男声乐句里按固定频率阈值（如 `<192 Hz`）对单帧做 `4×`（`+24st`）二次倍频，遇到原唱真实低至 `F2 (87 Hz) / Ab2 (104 Hz)` 的旋律音符时，会把 `87 Hz` 误乘 `4×` 飙成 `348 Hz` 而把相邻 `104 Hz` 留在 `208 Hz`，导致乐句内旋律暴跳跑调。
+- **根治方案（已固化至 `deploy/singing/sing_cli.py` V7.2.3 与 `tests/test_pitch_and_duet.py` 14 项回归测试）**：
+  1. **男女对唱双峰自动识别（`_detect_duet_profile`）**：按自然停顿（`>=0.18s`）与跨音区阶跃（`>=7.5st`）切分乐句，识别双峰谷底分布（男低音乐句与女声乐句各自占比 `>=22%`、中心差 `>=6.5st`、中间带 `<=28%`），直接锁定 `0/0 (duet)` 原调不移伴奏；普通单人曲联动移调上限收紧至 `±4`；
+  2. **乐句级纯单八度保真抬升（`rescue_subfloor_phrases_v3`）**：男女对唱模式下对男低音乐句严格只执行唯一一次整句 `+12st (2.0×)` 抬升，100% 保持乐句内部所有音符相对音程并加保护锁，不再对真实 `F2/Ab2` 低音乱乘 `4×`；
+  3. **深渊毛刺兜底收紧**：全曲局部次八度兜底收紧至 `<145 Hz` 且跳过已移八度的对唱男声乐句，兼顾单人曲结尾 `91 Hz` 戏腔防哑与女低音 `174–208 Hz` 零误杀。

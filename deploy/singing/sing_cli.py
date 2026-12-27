@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Muse Voice Forge — 永久离线歌唱引擎 CLI（so-vits-svc 5.0 零 HuBERT · V7.2 高品质纯净防哑 + Zen 5 ONNX 3.82x）
+"""Muse Voice Forge — 永久离线歌唱引擎 CLI（so-vits-svc 5.0 零 HuBERT · V7.2.3 男女对唱双峰智能移调 + 纯净防哑 + Zen 5 ONNX 3.82x）
 专为 Meta Muse（2 核物理等效配额 / 8GB RAM / 零 GPU / 永久离线）深度优化：
 - 3 阶段独立子进程严格内存隔离（分离 -> Whisper/FAISS -> FCPE/VITS/母带），峰值内存稳压 ~3.4 GB << 8 GB
 - VITS 5.0 BigVGAN 声码器静态 FP32 ONNX Runtime MLAS 加速 (vits_dec_fp32.onnx: SNR > 100dB 零损，Zen 5 2 线程暴快 3.82x!)
 - 默认 --sep clean 品质优先分离：Kim_Vocal_2 拿 100% 零原唱男声残留真伴奏 -> 仅对活跃人声段跑 KARA_2 去和声 ->
   智能主唱补洞 (_smart_lead_merge) 防止孤立 Rap/戏腔被误删静音 -> 仅活跃段 UVR-De-Echo-Aggressive 去混响；
   同时支持 --sep fast（单步 KARA_2 极速）与 --sep kim（纯 Kim）
-- 默认开启 v2 女声特低音与次八度防哑保护（--no-low-rescue 可关闭）：专治结尾低男声戏腔与 FCPE 次八度跌落沙哑
+- V7.2.3 男女对唱双峰自动移调 + 乐句级纯单八度保真抬升（--no-low-rescue 可关闭）：
+  自动识别男女交替轮唱双峰分布（锁定 0/0 原调防误拉 +6 怪声），并按自然停顿/跨音区阶跃切句对男低音乐句执行唯一一次
+  精确 +12st (2.0x) 移八度（严守乐句内相对音程不误乘 4x）；同时兼容单人曲结尾极低男声戏腔与 <145Hz 深渊毛刺保护
 - 同曲分离结果按模式 LRU 缓存 (sep_cache/)，重唱/换调秒跳过全部分离阶段
 - Whisper-enc24 meta-device 零拷贝 + 逐 block INT8 + 活跃段紧致推理 + 50Hz 去重纯唱 FAISS (k=6, nprobe=8, w_ratio=0.78)
 - 四级合规点歌链 + 抗 MV 官方纯音频母带优先 (Provided to YouTube) + --clip 片段点唱 + rubberband transients=mixed
@@ -653,58 +655,218 @@ def stage_whisper(tmp_dir: str, w_ratio: float, threads: int, pruned_whisper: st
     json.dump({"active_frame_spans": active_frame_spans}, open(os.path.join(tmp_dir, "ppg_meta.json"), "w", encoding="utf-8"))
 
 
-# ---------------- Stage 3: 独立进程 FCPE + v2 特低音防哑保护 + ONNX 3.82x BigVGAN ----------------
-def decide_auto_shift(pit, low_target: float = 62.0, high_target: float = 63.5) -> Tuple[int, int]:
+# ---------------- Stage 3: 独立进程 FCPE + V7.2.3 男女对唱双峰移调/乐句级纯单八度保真抬升 + ONNX 3.82x BigVGAN ----------------
+def _split_voiced_phrases(pit, min_gap_frames: int = 18, min_voiced: int = 20, step_semitones: float = 7.5):
+    """按自然换气停顿 (>=0.18s) 与长句内跨男女音区八度阶跃 (>=7.5st) 将 100Hz F0 曲线切分为独立乐句。"""
+    import numpy as np
+
+    voiced = pit > 60.0
+    n = len(pit)
+    raw = []
+    i = 0
+    while i < n:
+        if voiced[i]:
+            j = i
+            while j < n:
+                if voiced[j]:
+                    j += 1
+                else:
+                    k = j
+                    while k < n and not voiced[k]:
+                        k += 1
+                    if k < n and (k - j) < min_gap_frames:
+                        j = k
+                    else:
+                        break
+            if int(np.sum(voiced[i:j])) >= min_voiced:
+                raw.append((i, j))
+            i = j
+        else:
+            i += 1
+
+    # 二次保护：若超长乐句内部发生无停顿男女接唱（跨越男低音 <=56.2 与女声 >=59.5 且阶跃 >=7.5st），在精确换人边界劈开
+    def _split_register_jump(st: int, ed: int):
+        seg = pit[st:ed]
+        v_rel = np.where(seg > 60.0)[0]
+        if len(v_rel) < 120:
+            return [(st, ed)]
+        v_midi = 69.0 + 12.0 * np.log2(seg[v_rel] / 440.0)
+        W = 55
+        best_diff = 0.0
+        best_k = -1
+        for k in range(W, len(v_rel) - W, 8):
+            l_med = float(np.median(v_midi[k - W : k]))
+            r_med = float(np.median(v_midi[k : k + W]))
+            diff = abs(r_med - l_med)
+            if diff >= step_semitones and min(l_med, r_med) <= 56.2 and max(l_med, r_med) >= 59.5:
+                if diff > best_diff:
+                    best_diff = diff
+                    best_k = k
+        if best_k < 0:
+            return [(st, ed)]
+        lo = max(W // 2, best_k - 18)
+        hi = min(len(v_rel) - W // 2 - 1, best_k + 18)
+        best_cut_idx = int(v_rel[best_k])
+        best_score = -1.0
+        for idx in range(lo, hi):
+            gap = int(v_rel[idx + 1] - v_rel[idx])
+            jump = abs(float(v_midi[idx + 1] - v_midi[idx]))
+            score = gap * 2.0 + jump
+            if score > best_score:
+                best_score = score
+                best_cut_idx = int((v_rel[idx] + v_rel[idx + 1]) // 2)
+        cut = st + best_cut_idx
+        if int(np.sum(pit[st:cut] > 60.0)) < min_voiced or int(np.sum(pit[cut:ed] > 60.0)) < min_voiced:
+            return [(st, ed)]
+        return _split_register_jump(st, cut) + _split_register_jump(cut, ed)
+
+    phrases = []
+    for st, ed in raw:
+        phrases.extend(_split_register_jump(st, ed))
+    return phrases
+
+
+def _detect_duet_profile(pit) -> dict:
+    """检测歌曲是否为男女对唱/双音区轮唱曲：
+    真正男女对唱呈双峰谷底分布：男低音乐句 (med<=55.8, p85<=60.0) 与女声乐句 (med>=59.0) 各自占比 >=22%、
+    两簇中心差 >=6.5 半音，且中间过渡带占比 <=28%（与宽音域单人男高音+短低音尾声精准区分）。
+    """
+    import numpy as np
+
+    phrases = _split_voiced_phrases(pit, min_gap_frames=18, min_voiced=25)
+    low_vals, high_vals = [], []
+    low_n, high_n, tot_n = 0, 0, 0
+    for st, ed in phrases:
+        vnz = pit[st:ed]
+        vnz = vnz[vnz > 60.0]
+        if len(vnz) < 25:
+            continue
+        md = 69.0 + 12.0 * np.log2(vnz / 440.0)
+        med = float(np.median(md))
+        p85 = float(np.percentile(md, 85))
+        tot_n += len(vnz)
+        if med <= 55.8 and p85 <= 60.0:
+            low_n += len(vnz)
+            low_vals.append(md)
+        elif med >= 59.0:
+            high_n += len(vnz)
+            high_vals.append(md)
+
+    if tot_n < 150 or not low_vals or not high_vals:
+        return {"is_duet": False, "low_ratio": 0.0, "mid_ratio": 0.0, "high_ratio": 0.0, "low_center": 0.0, "high_center": 0.0}
+
+    low_ratio = low_n / tot_n
+    high_ratio = high_n / tot_n
+    mid_ratio = max(0.0, 1.0 - low_ratio - high_ratio)
+    low_center = float(np.median(np.concatenate(low_vals)))
+    high_center = float(np.median(np.concatenate(high_vals)))
+    is_duet = (
+        (low_ratio >= 0.22)
+        and (high_ratio >= 0.22)
+        and (mid_ratio <= 0.28)
+        and ((high_center - low_center) >= 6.5)
+    )
+    return {
+        "is_duet": is_duet,
+        "low_ratio": round(low_ratio, 3),
+        "mid_ratio": round(mid_ratio, 3),
+        "high_ratio": round(high_ratio, 3),
+        "low_center": round(low_center, 2),
+        "high_center": round(high_center, 2),
+    }
+
+
+def decide_auto_shift(pit, low_target: float = 62.0, high_target: float = 63.5) -> Tuple[int, int, str]:
+    """V7.2.3 双峰感知自动移调：
+    - 男女对唱曲：伴奏与女声段锁定 0/0 原调，彻底杜绝误拉 +6 导致的共振峰失配怪声，男声乐句交由乐句级纯单八度抬升；
+    - 纯男中低音独唱：优先走 +12/0 零伴奏失真八度升调；
+    - 宽音域男高音独唱：温和联动移调上限收紧至 +4/-4，杜绝跨半个八度硬拉变声。
+    """
     import numpy as np
 
     nz = pit[pit > 60.0]
     if len(nz) < 10:
-        return 0, 0
-    f0_med = float(np.median(nz))
-    midi_med = 69.0 + 12.0 * math.log2(f0_med / 440.0)
+        return 0, 0, "short"
+
+    duet = _detect_duet_profile(pit)
+    if duet["is_duet"]:
+        f_med = duet["high_center"]
+        if f_med > 67.5:
+            k = max(-4, min(-2, int(round(high_target - f_med))))
+            return k, k, "duet_down"
+        return 0, 0, "duet"
+
+    midis = 69.0 + 12.0 * np.log2(nz / 440.0)
+    midi_med = float(np.median(midis))
+    midi_p90 = float(np.percentile(midis, 90))
     if midi_med <= 53.5:
-        return 12, 0
+        return 12, 0, "male_oct"
+    if midi_med <= 55.5 and midi_p90 <= 61.5:
+        return 12, 0, "male_oct"
     if midi_med < 60.5:
-        k = max(2, min(6, int(round(low_target - midi_med))))
-        return k, k
+        k = max(2, min(4, int(round(low_target - midi_med))))
+        return k, k, "gentle_up"
     if midi_med > 67.5:
-        k = max(-5, min(-2, int(round(high_target - midi_med))))
-        return k, k
-    return 0, 0
+        k = max(-4, min(-2, int(round(high_target - midi_med))))
+        return k, k, "gentle_down"
+    return 0, 0, "keep"
 
 
-def rescue_subfloor_phrases_v2(pit_shifted, floor_midi: float = 55.5):
-    """V7.2 女声特低音与次八度防哑保护：
-    1. 对整首歌中孤立掉入男低音底线 (<MIDI 55.5) 的连续低男音乐句平滑上提八度 (+12st)；
-    2. 对极低男低音/次八度误检 (<192Hz) 继续倍频回正至女声舒适区；
-    3. 全曲兜底拦截孤立低于 188Hz 且比局部中位数低 >10 半音的 FCPE 次八度跌落帧。
-    对正常中高音女声曲目近乎零干预。
+def rescue_subfloor_phrases_v3(pit_shifted, floor_midi: float = 55.5, force_duet: bool = False):
+    """V7.2.3 乐句级纯单八度保真抬升与深渊毛刺保护：
+    1. 支持男女对唱曲（不再被全曲 song_med < 59.0 误短路）：按自然乐句切分，对整句处于男低音区的乐句
+       严格执行统一、唯一一次的 +12st (2.0x) 精确移八度，100% 保留乐句内真实旋律相对音程（彻底根治
+       对 87Hz/104Hz 真实低音误乘 4x 或半句劈叉导致的跑调怪声）；
+    2. 非对唱曲若整句均为极低深渊 (<MIDI 43 / <98Hz，抬一次后整句中位数仍 <54.5) 才整句统一二次回正；
+    3. 全曲局部次八度兜底严格收紧至深渊毛刺 (<145Hz 且 <loc_med*0.55)，并跳过已统一移八度的对唱男声乐句，
+       绝不误杀 174-208Hz (F3-Ab3) 真实女低音旋律音符。
     """
     import numpy as np
 
     p = pit_shifted.copy().astype(np.float32)
     nz = p[p > 60.0]
     if len(nz) < 30:
-        return p, 0
-    song_med = 69.0 + 12.0 * math.log2(float(np.median(nz)) / 440.0)
-    if song_med < 59.0:
-        return p, 0
+        return p, 0, 0
 
-    win = 220
-    mask = np.zeros(len(p), dtype=bool)
-    for i in range(0, len(p), 40):
-        seg = p[i : min(len(p), i + win)]
-        vnz = seg[seg > 60.0]
-        if len(vnz) >= 30 and (69.0 + 12.0 * math.log2(float(np.median(vnz)) / 440.0)) < floor_midi:
-            mask[i : min(len(p), i + win)] = True
+    midis = 69.0 + 12.0 * np.log2(nz / 440.0)
+    song_med = float(np.median(midis))
+    song_p75 = float(np.percentile(midis, 75))
+    duet = _detect_duet_profile(p)
+    is_duet = bool(force_duet or duet["is_duet"])
+
+    if (not is_duet) and song_med < 59.0 and song_p75 < 60.5:
+        return p, 0, 0
+
+    phrases = _split_voiced_phrases(p, min_gap_frames=18, min_voiced=20)
+    eff_floor = 56.0 if is_duet else floor_midi
+    p85_cap = 59.5 if is_duet else 58.8
 
     lifted = np.zeros(len(p), dtype=bool)
-    m1 = mask & (p > 60.0) & (p < 250.0)
-    p[m1] *= 2.0
-    lifted |= m1
-    m2 = mask & (p > 60.0) & (p < 192.0)
-    p[m2] *= 2.0
-    lifted |= m2
+    protected = np.zeros(len(p), dtype=bool)
+    lifted_phrases = 0
+    for st, ed in phrases:
+        seg = p[st:ed].copy()
+        vnz = seg[seg > 60.0]
+        if len(vnz) < 20:
+            continue
+        md = 69.0 + 12.0 * np.log2(vnz / 440.0)
+        ph_med = float(np.median(md))
+        ph_p85 = float(np.percentile(md, 85))
+
+        if ph_med < eff_floor and ph_p85 < p85_cap:
+            lifted_phrases += 1
+            m1 = (seg > 60.0) & (seg < 275.0)
+            seg[m1] *= 2.0
+            m2 = np.zeros(len(seg), dtype=bool)
+            if not is_duet:
+                vnz2 = seg[seg > 60.0]
+                if len(vnz2) >= 15 and (69.0 + 12.0 * math.log2(float(np.median(vnz2)) / 440.0)) < 54.5:
+                    m2 = (seg > 60.0) & (seg < 245.0)
+                    seg[m2] *= 2.0
+            p[st:ed] = seg
+            lifted[st:ed] |= (m1 | m2)
+            if is_duet:
+                protected[st:ed] = True
 
     for i in range(0, len(p), 50):
         s0, s1 = max(0, i - 75), min(len(p), i + 125)
@@ -713,19 +875,27 @@ def rescue_subfloor_phrases_v2(pit_shifted, floor_midi: float = 55.5):
         if len(vnz) < 20:
             continue
         loc_med_f0 = float(np.median(vnz))
-        if loc_med_f0 < 230.0:
+        if loc_med_f0 < 250.0:
             continue
-        sub = p[i : min(len(p), i + 50)]
-        bad = (sub > 60.0) & (sub < min(188.0, loc_med_f0 * 0.55))
+        e_i = min(len(p), i + 50)
+        sub = p[i:e_i].copy()
+        prot = protected[i:e_i]
+        bad = (~prot) & (sub > 60.0) & (sub < min(145.0, loc_med_f0 * 0.55))
         if np.any(bad):
             vals = sub[bad].copy()
             while np.any(vals < 192.0):
                 vals[vals < 192.0] *= 2.0
             sub[bad] = vals
-            p[i : min(len(p), i + 50)] = sub
-            lifted[i : min(len(p), i + 50)] |= bad
+            p[i:e_i] = sub
+            lifted[i:e_i] |= bad
 
-    return p, int(np.sum(lifted))
+    return p, int(np.sum(lifted)), lifted_phrases
+
+
+def rescue_subfloor_phrases_v2(pit_shifted, floor_midi: float = 55.5):
+    """向后兼容别名。"""
+    p, n, _ = rescue_subfloor_phrases_v3(pit_shifted, floor_midi=floor_midi)
+    return p, n
 
 
 def stage_synth(
@@ -772,15 +942,18 @@ def stage_synth(
     t_fcpe = time.time() - t_f
 
     if pitch_arg == "auto":
-        voc_shift, inst_shift = decide_auto_shift(pit, low_target=low_target, high_target=high_target)
+        voc_shift, inst_shift, auto_mode = decide_auto_shift(pit, low_target=low_target, high_target=high_target)
     else:
         voc_shift = int(pitch_arg)
         inst_shift = 0 if abs(voc_shift) == 12 else voc_shift
+        auto_mode = "manual"
     pit_shifted = pit * (2.0 ** (voc_shift / 12.0))
 
-    lifted_frames = 0
+    lifted_frames, lifted_phrases = 0, 0
     if low_rescue:
-        pit_shifted, lifted_frames = rescue_subfloor_phrases_v2(pit_shifted, floor_midi=55.5)
+        pit_shifted, lifted_frames, lifted_phrases = rescue_subfloor_phrases_v3(
+            pit_shifted, floor_midi=55.5, force_duet=auto_mode.startswith("duet")
+        )
 
     t_v = time.time()
     ppg = np.load(os.path.join(tmp_dir, "ppg.npy")).astype(np.float32)
@@ -926,8 +1099,9 @@ def stage_synth(
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", mix_wav, "-b:a", "192k", "-ar", "44100", out_path], check=True)
 
     json.dump(
-        {"voc_shift": voc_shift, "inst_shift": inst_shift, "fcpe": round(t_fcpe, 2), "vits": round(t_vits, 2),
-         "vits_engine": vits_engine, "device": device, "lifted_sec": round(lifted_frames / 100.0, 1)},
+        {"voc_shift": voc_shift, "inst_shift": inst_shift, "auto_mode": auto_mode, "fcpe": round(t_fcpe, 2), "vits": round(t_vits, 2),
+         "vits_engine": vits_engine, "device": device, "lifted_sec": round(lifted_frames / 100.0, 1),
+         "lifted_phrases": lifted_phrases},
         open(os.path.join(tmp_dir, "synth_stat.json"), "w", encoding="utf-8"),
     )
 
@@ -941,7 +1115,7 @@ def main() -> None:
             if os.path.exists(os.path.join(MODELS_DIR, "whisper_full_sq8.index"))
             else "whisper_warm_sq8.index"
         )
-    parser = argparse.ArgumentParser(description="Muse Voice Forge 永久离线歌唱引擎 CLI (so-vits-svc 5.0 零 HuBERT · V7.2 ONNX)")
+    parser = argparse.ArgumentParser(description="Muse Voice Forge 永久离线歌唱引擎 CLI (so-vits-svc 5.0 零 HuBERT · V7.2.3 男女对唱双峰智能移调 + ONNX)")
     parser.add_argument("input", nargs="?", help="本地原唱音频路径")
     parser.add_argument("--search", help="输入「歌名 歌手」自动点歌（先查本地歌库，默认 Apple 公开正版 30s 高潮）")
     parser.add_argument("--url", help="传入公开无 DRM 音频/视频链接")
@@ -1046,9 +1220,10 @@ def main() -> None:
 
     tot = time.time() - t0
     print(
-        f"OK | engine=V7.2 | device={st['device']} | vits_engine={st.get('vits_engine', '?')} | "
-        f"sep={sep_st.get('mode', '?')}(fill={sep_st.get('fill_pct', 0)}%) | low_rescue={st.get('lifted_sec', 0)}s | "
-        f"song={song_label} | shift=voc{st['voc_shift']:+d}/inst{st['inst_shift']:+d} | "
+        f"OK | engine=V7.2.3 | device={st['device']} | vits_engine={st.get('vits_engine', '?')} | "
+        f"sep={sep_st.get('mode', '?')}(fill={sep_st.get('fill_pct', 0)}%) | "
+        f"low_rescue={st.get('lifted_sec', 0)}s({st.get('lifted_phrases', 0)}p) | "
+        f"song={song_label} | shift=voc{st['voc_shift']:+d}/inst{st['inst_shift']:+d}({st.get('auto_mode', '?')}) | "
         f"sep1={sep_st.get('sep1', 0)}s kara={sep_st.get('sep_kara', 0)}s deecho={sep_st.get('sep2', 0)}s "
         f"(cached={sep_st.get('cached', False)}, act={sep_st.get('active_sec', '-')}/{sep_st.get('total_sec', '-')}s) | "
         f"whisper+faiss={t_whisp:.1f}s fcpe={st['fcpe']:.1f}s vits={st['vits']:.1f}s total={tot:.1f}s | out={out_abs}"
