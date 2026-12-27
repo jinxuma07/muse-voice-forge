@@ -69,29 +69,41 @@ speech:
   selected_gpt_ckpt: ""
 
 singing:
-  # 1. 唱歌净集提纯与 CAM++ 显微清洗参数
+  # 1. 唱歌净集提纯与三门控显微清洗参数 (V7.2)
   sample_rate: 32000
-  # 离线人声分离模型（训练提纯推荐 BS-RoFormer；部署端轻量化默认 UVR_MDXNET_KARA_2 + Kim_Vocal_2 + UVR-De-Echo-Aggressive）
+  # 离线人声分离模型（训练提纯推荐 BS-RoFormer；部署端轻量化默认 Kim_Vocal_2 + UVR_MDXNET_KARA_2 + UVR-De-Echo-Aggressive）
   train_vocal_sep_model: "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
   train_dereverb_model: "Reverb_HQ_By_FoxJoy.onnx"
-  # 逐切片声纹清洗阈值与防尖频谱质心上限（Hz）
+  # 逐切片声纹清洗阈值、FCPE 跳音上限、有声帧平坦度上限与温润桶质心上限（Hz）
   campplus_min_sim: 0.68
-  warm_max_centroid_hz: 2650.0
-  # 2. so-vits-svc 5.0 零 HuBERT 单轨精训参数
-  zero_hubert: true
-  epochs: 45
+  max_f0_jump_rate: 0.025
+  max_voiced_flatness: 0.055
+  warm_max_centroid_hz: 2700.0
+  # 2. so-vits-svc 5.0 黄金精训参数（训练期用真实 50Hz HuBERT + 逐条 spk 解耦，推理期零 HuBERT 切掉原唱味！）
+  train_with_real_hubert: true
+  zero_hubert_infer: true
+  oversample_high_belt_2x: true
+  epochs: 36
   save_every_epoch: 5
-  batch_size: 10
-  learning_rate: 0.0001
-  # 3. 推理与 FAISS 检索参数
+  batch_size: 16
+  learning_rate: 0.00005
+  accum_step: 2
+  # 3. 客观选冠 ASR 清晰度硬门禁（防错位糊字模型骗过纯声纹分）
+  eval_asr_model: "medium"
+  eval_min_asr_logprob: -0.55
+  # 4. 推理、品质优先纯净分离与 50Hz 去重 FAISS 检索参数
+  sep_mode: "clean"  # clean(默认·纯净零双影+活跃段去和声智能补洞) | fast(单步极速KARA2) | kim(纯Kim)
+  low_rescue: true   # 默认开启 v2 结尾特低音与次八度防哑保护
   whisper_index_type: "IVF256,SQ8"
-  whisper_ratio: 0.82
+  faiss_max_frames_full: 90000
+  faiss_max_frames_warm: 70000
+  whisper_ratio: 0.78
   faiss_k: 6
   # 自动音域甜点（MIDI 音高，默认针对清澈温柔女声；男声或低音女声可在评估后微调）
   # 中位 MIDI 低于 53.5 升八度；53.5~60.5 同步升调至 sweet_low_target；高于 67.5 同步降调至 sweet_high_target
   pitch_sweet_low_midi: 62.0
   pitch_sweet_high_midi: 63.5
-  # 4. 人类盲听拍板后填入最终选定的模型路径（供 pack_singing_for_muse.py 读取）
+  # 5. 人类盲听拍板后填入最终选定的模型路径（供 pack_singing_for_muse.py 读取）
   selected_infer_ckpt: ""
   selected_spk_npy: ""
   selected_whisper_index: ""

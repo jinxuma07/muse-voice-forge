@@ -59,7 +59,10 @@ def main() -> None:
 
     infer_ckpt = Path(sg.get("selected_infer_ckpt", "")).expanduser()
     spk_npy = Path(sg.get("selected_spk_npy") or (dirs["singing_models"] / f"{voice_id}_warm.spk.npy")).expanduser()
-    w_index = Path(sg.get("selected_whisper_index") or (dirs["singing_models"] / "whisper_warm_sq8.index")).expanduser()
+    default_idx = dirs["singing_models"] / "whisper_full_sq8.index"
+    if not default_idx.exists():
+        default_idx = dirs["singing_models"] / "whisper_warm_sq8.index"
+    w_index = Path(sg.get("selected_whisper_index") or default_idx).expanduser()
     base_yaml = dirs["singing_models"] / "base.yaml"
 
     for label, p in [("selected_infer_ckpt", infer_ckpt), ("spk_npy", spk_npy), ("whisper_index", w_index), ("base.yaml", base_yaml)]:
@@ -126,6 +129,7 @@ def main() -> None:
         bin_name = str(dep.get("singing_bin_name", "muse-sing"))
         (stage / "SKILL.md").write_text(_render_skill(display_name, bin_name), encoding="utf-8")
         manifest = {
+            "version": "V7.2",
             "voice_id": voice_id,
             "display_name": display_name,
             "infer_ckpt": infer_ckpt.name,
@@ -133,7 +137,9 @@ def main() -> None:
             "spk_npy": spk_npy.name,
             "whisper_index": w_index.name,
             "base_yaml": base_yaml.name,
-            "whisper_ratio": float(sg.get("whisper_ratio", 0.82)),
+            "whisper_ratio": float(sg.get("whisper_ratio", 0.78)),
+            "sep_mode": str(sg.get("sep_mode", "clean")),
+            "low_rescue": bool(sg.get("low_rescue", True)),
             "pitch_sweet_low_midi": float(sg.get("pitch_sweet_low_midi", 62.0)),
             "pitch_sweet_high_midi": float(sg.get("pitch_sweet_high_midi", 63.5)),
             "enable_public_full_search": bool(dep.get("enable_public_full_search", True)),
@@ -143,11 +149,20 @@ def main() -> None:
 
         out_deploy = dirs["singing_deploy"]
         pack_path = out_deploy / f"{pack_name}_pack.tar.gz"
-        print(f"=== [3/5] 打包 {pack_path.name} ===")
+        print(f"=== [3/5] 打包完整部署包 {pack_path.name} 与轻量热升级包 ===")
         with tarfile.open(pack_path, "w:gz") as tf:
             tf.add(stage, arcname=pack_name)
         size_mb = pack_path.stat().st_size / (1024 ** 2)
         print(f"  已生成离线部署包: {pack_path} ({size_mb:.2f} MB)")
+
+        hot_path = out_deploy / f"{pack_name}_hot_upgrade.tar.gz"
+        with tarfile.open(hot_path, "w:gz") as tf:
+            for rel in ["sing_cli.py", "music_manifest.json", "SKILL.md"]:
+                tf.add(stage / rel, arcname=rel)
+            for mf in (stage / "models").iterdir():
+                if mf.is_file():
+                    tf.add(mf, arcname=f"models/{mf.name}")
+        print(f"  已生成轻量热升级包: {hot_path} ({hot_path.stat().st_size / (1024 ** 2):.2f} MB)")
 
         if args.skip_gate:
             print("[WARN] 已跳过纯 2 核 CPU 出厂门禁（请勿直接交付未验收包）。")

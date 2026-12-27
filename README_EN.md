@@ -8,19 +8,20 @@
 
 ## Why Muse Voice Forge?
 
-Rather than offering another bare-bones training tutorial, this repository encodes 6 generations of production lessons directly into **Agent Skills + parameterized scripts + automated quality gates** so that **anyone can hand this repo to their AI coding agent (Antigravity, Claude Code, Codex, Cursor, etc.) and reproduce production-grade results**:
+Rather than offering another bare-bones training tutorial, this repository encodes 7 generations of production lessons directly into **Agent Skills + parameterized scripts + automated quality gates** so that **anyone can hand this repo to their AI coding agent (Antigravity, Claude Code, Codex, Cursor, etc.) and reproduce production-grade results**:
 
 1. **Fluid, Chop-Free Speech (`GPT-SoVITS v2Pro`)**:
    - Automatic long-pause splitting (`>360 ms`), cosine silence compression (`180–360 ms → 125 ms`), and `faster-whisper` word-timestamp punctuation alignment.
    - Auto-curated 4-emotion zero-stutter reference prompts (`warm`, `happy`, `comfort`, `night`), whole-sentence `cut0` synthesis, and natural breath smoothing.
    - Verified on strict 2-vCPU CPU-only runtime at **`~5.3 GB` peak RSS**.
-2. **Low-RAM Zero-HuBERT Singing (`so-vits-svc 5.0`)**:
-   - Dual offline separation/dereverb + Chinese **CAM++** per-slice speaker verification + spectral-centroid anti-harshness bucketing.
-   - Zero-HuBERT inference + on-device Whisper `large-v2` pruning to `enc24-fp16` (`2.94 GB → 914 MB`, saving 2 GB disk) + `IVF256,SQ8` FAISS retrieval.
-   - **3-stage subprocess memory isolation + `meta`-device zero-copy blockwise dynamic INT8 quantization**, cutting CPU peak RSS from `7.2 GB` down to **`~3.1 GB`** (safe inside 8 GB RAM VMs!).
-   - **4-tier compliant song resolver**: local song library (`~/muse_songs/`) → user-supplied public non-DRM URL → public non-DRM login-free search (skips DRM/paywalls/login gates) → Apple iTunes public 30s preview fallback.
-3. **Automated Quality Gates + Human-in-the-Loop Blind Listening**:
-   - Objective multi-epoch benchmark scripts narrow down Top 2–3 checkpoints for human blind listening.
+2. **V7.2 High-Clarity Zero-HuBERT-Inference Singing (`so-vits-svc 5.0` + ONNX 3.82×)**:
+   - Triple-gate cleaning (**CAM++** speaker verification + **FCPE** pitch-jump anti-harmony filter + voiced-frame spectral flatness filter).
+   - **Train with native 50 Hz Whisper-enc24 + real 50 Hz HuBERT-Soft + per-clip Speaker Embeddings** (guarded by a pre-train `TextAudioSpeakerSet` 50 Hz alignment assertion preventing 4× time-stretch mumbling), then **zero out HuBERT at inference time** to sever source-singer timbre leakage while saving 360 MB RAM; paired with a **50 Hz deduplicated pure-singing FAISS index** (`whisper_full_sq8.index`).
+   - **Quality-first `--sep clean` pipeline + v2 subfloor anti-hoarseness protection**: spotless `Kim_Vocal_2` accompaniment + active-only `KARA_2` harmony removal + smart lead-vocal merge (zero backing double-shadow, zero Rap/opera dropouts) + v2 female low-note & sub-octave protection (`--sep fast` available for faster runs).
+   - **Static FP32 ONNX BigVGAN vocoder (`SNR > 100 dB`, 3.82× faster on AMD Zen 5 2-thread CPU) + 3-stage subprocess memory isolation**, verified at **`~3.4 GB` peak process-tree RSS** (safe inside 8 GB RAM VMs!), with both full and lightweight hot-upgrade tarballs.
+   - **4-tier compliant song resolver**: local song library (`~/muse_songs/`) → user-supplied public non-DRM URL → public non-DRM login-free official audio search (anti-MV, skips DRM/paywalls) → Apple iTunes public 30s preview fallback.
+3. **Automated 3-Gate Evaluation (ASR + CAM++ + Anti-Hoarseness) & 2-vCPU RSS Gate**:
+   - Objective multi-epoch benchmark scripts enforce a **Whisper ASR pronunciation clarity gate** alongside CAM++ timbre and high-note spectral flatness before human blind listening.
    - Before delivery, packaging scripts enforce a **clean-extract + 2-vCPU `taskset` + true process-tree RSS gate** (`rc == 0` and peak RAM under threshold).
 
 ---
@@ -43,7 +44,7 @@ Rather than offering another bare-bones training tutorial, this repository encod
 | `skills/voice-training-orchestrator/SKILL.md` | Training-side skill for coding agents |
 | `skills/muse-voice-speak/SKILL.md` | Runtime skill template for Meta Muse offline speech |
 | `skills/muse-voice-sing/SKILL.md` | Runtime skill template for Meta Muse offline singing & 4-tier compliant search |
-| `docs/` | Dataset criteria, objective evaluation gates & 6-generation troubleshooting playbook |
+| `docs/` | Dataset criteria, 3-gate objective evaluation & 7-generation troubleshooting playbook |
 | `pipeline/` | Modular Python scripts for cleaning, training, evaluation & CPU-gated packaging |
 | `deploy/` | Self-contained CPU inference CLIs & `uv`-isolated installers bundled into `.tar.gz` |
 | `notebooks/` | Ready-to-run parameterized Google Colab notebook |

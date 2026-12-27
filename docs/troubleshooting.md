@@ -1,6 +1,6 @@
-# 6 代实战血泪排坑手册（Troubleshooting Playbook）
+# 7 代实战血泪排坑手册（Troubleshooting Playbook）
 
-本手册汇总了我们在 Google Colab（T4/L4/CPU）与 Meta Muse 8GB 纯 2 核 CPU 虚拟机上真实踩过并彻底解决的 **13 大核心深坑**。接手本仓库的 AI Agent 请务必牢记，**不要重复交学费**！
+本手册汇总了我们在 Google Colab（T4/L4/CPU）与 Meta Muse 8GB 纯 2 核 CPU 虚拟机上真实踩过并彻底解决的 **17 大核心深坑**。接手本仓库的 AI Agent 请务必牢记，**不要重复交学费**！
 
 ---
 
@@ -115,3 +115,34 @@
   1. **VITS 声码器零损导出静态 FP32 ONNX**：打包前运行 `pipeline/pack/export_vits_onnx.py`（修补 BigVGAN `UpSample1d`/`DownSample1d` 静态通道维），在 ONNX Runtime MLAS 2 线程下 AMD Zen 5 实测 10s 推理从 **`21.37s` 暴降至 `5.59s`（快 `3.82x`）**，且 `SNR = 100.6 dB`、`corr = 1.000000` 比特级零损（注：实测动态 INT8 量化会严重毁坏音质 `Kim corr=0.46` / `VITS SNR=26.5dB`，切勿启用！）；
   2. **默认单步去和声极速分离（`UVR_MDXNET_KARA_2.onnx`, `ov=0.0`）**：既比 `Kim_Vocal_2` 快 `2.01x`，又能单步把低八度背景和声自动留在伴奏轨、将副歌 FCPE 跳音从 `45` 次降至 `7` 次，同时在弱气声独唱上与 `Kim_Vocal_2` 相关性达 `0.9941`（需要极致弦乐抑制时随时可传 `--sep kim`）；
   3. **严守 `OMP_NUM_THREADS=2`**：在 2 核等效云端虚拟机上绝不盲目调高线程数；综合以上两项在 5 分钟满密度整首歌上将真机冷启动耗时从 `22 分钟` 砍至 `14 分 48 秒`（峰值内存再降至 `2.69 GB`）。
+
+---
+
+## 坑 14：自定义预处理提前 `np.repeat(ppg, 2)` 导致 4× 错位拉伸、全曲发音糊字（致命级！）
+- **现象**：不用官方 `prepare/preprocess_ppg.py` 而自定义抽特征时，把 Whisper-enc24 50Hz 特征提前 `np.repeat(..., 2)` 存成 100Hz 写入 `*.ppg.npy`。模型训完后纯声纹 CAM++ 与平坦度居然看起来都很高，但**人耳一听每首歌咬字极其模糊、Whisper ASR 几乎完全听不懂（`avg_logprob` 跌破 `-1.1 ~ -3.0`）**！
+- **底层根因**：`so-vits-svc 5.0` 的 `vits/data_utils.py`（L84–L87）会在训练加载时自行对磁盘读入的 `ppg.npy` 与 `vec.npy` 执行 `np.repeat(..., 2, 0)` 上采样到 100Hz。若磁盘已存 100Hz，加载后被二次拉伸成 **4×（25Hz）**，等于把每条音频的前半段歌词放慢 2 倍速去硬配整段音频、后半段歌词截断，逼着模型放弃辅音咬字只哼元音。
+- **根治方案（已固化至 `prepare_singing_dataset.py`、`train_singing_sovits5.py` 与 `eval_singing_candidates.py`）**：
+  1. 磁盘上 `*.ppg.npy` 与 `*.vec.npy` **必须严格保持原生 50Hz**；
+  2. `train_singing_sovits5.py` 训练前强制实例化真实 `TextAudioSpeakerSet` 执行 **50Hz 单次 2× 对齐断言**（0% 4× 重复错位才放行）；
+  3. `eval_singing_candidates.py` 强制纳入 **Whisper ASR 逐字清晰度门禁**，杜绝糊字模型骗过纯声纹分。
+
+---
+
+## 坑 15：训练期也喂“全零 HuBERT + 恒定 spk”反而导致原唱味残留加重
+- **现象**：既然推理期使用零 HuBERT（`vec=0`），直觉上以为训练期也喂全零 `vec.npy` + 恒定平均 `spk.npy` 更好；结果实测训练 10 轮后 `enc_p.hub` 偏置剧烈漂移、`flow` 适配落后、原唱味不降反升！
+- **底层根因**：`so-vits-svc 5.0` 的 `SpeakerClassifier` 内置梯度反转层（GRL），恒定 `spk` 会令 `spk_loss` 迅速坍缩至 `0.02`；同时训练期置零 `vec` 会逼着 1280 维的 `enc_p.pre`（Whisper 投影层）独扛全部声学重构、顺手吸收原唱微音色。
+- **黄金铁律（已固化至 V7.2 流水线）**：**「训练期必须喂真实 50Hz HuBERT-Soft + 逐条动态 `spk.npy`」**让 `flow + dec` 彻底学会目标声线、保护 `enc_p.pre` 保持说话人无关；**「推理期再将 `vec` 置零（零 HuBERT 推理）」**，既零负担省 360 MB 内存，又能外科手术式切断原唱音色通道！
+
+---
+
+## 坑 16：单步 `KARA_2` 伴奏留男声双影 vs 简单双步分离删掉孤立 Rap/戏腔 + 结尾特低音破音
+- **现象**：① 单步 `KARA_2` 虽然去掉了人声轨和声，却把副歌低八度男声和声、孤立 Rap 与结尾群唱留进了伴奏轨 `inst.wav`，混音出现男声双影；② 若改用 `Kim_Vocal_2` 拿纯伴奏再直接串 `KARA_2`，又会把孤立 Rap 和结尾戏腔误判为背景人声清空成静音；③ 跨性别翻唱中，结尾若出现孤立深男低音或 FCPE 次八度误跌落（如 `<185Hz` / `91Hz`），女声模型强唱会明显发哑破音。
+- **根治方案（已固化至 `deploy/singing/sing_cli.py` V7.2）**：
+  1. **默认 `--sep clean` 纯净伴奏 + 活跃段去和声 + 智能主唱补洞（`_smart_lead_merge`）**：`Kim_Vocal_2` 拿 100% 零原唱残留真伴奏，仅对活跃人声段跑 `KARA_2` 去和声，凡 `lead_rms < 0.28 * all_rms` 且 `all_rms > 0.025`（0.5s 平滑 + 0.3s 渐变）自动无缝补回 `all_voc`——实现副歌 0 男声双影 + Rap/戏腔 0 丢词；
+  2. **默认开启 `rescue_subfloor_phrases_v2` 女声特低音与次八度保护**：对整曲中孤立掉入男低音底线（`<MIDI 55.5`）的乐句及 FCPE 次八度误跌落帧平滑倍频回正至女声舒适区，对正常曲目近乎 0% 误伤。
+
+---
+
+## 坑 17：Colab Python 3.13 + Matplotlib 3.10 + NumPy 2.x 导致 `so-vits-svc 5.0` 第 5 轮验证崩溃
+- **现象**：训练到第 5 轮触发 TensorBoard 频谱图验证时，直接抛出 `AttributeError: 'FigureCanvasAgg' object has no attribute 'tostring_rgb'` 以及 `ValueError: The binary mode of fromstring is removed, use frombuffer instead`；此外 PyTorch 2.6+ 默认 `weights_only=True` 会导致读入底模失败。
+- **根治方案（已全部自动修补至 `train_singing_sovits5.py`）**：将 `vits_extend/plotting.py` 的 `save_figure_to_numpy` 改为 `fig.canvas.buffer_rgba()` + `np.asarray(..., dtype=np.uint8)[:, :, :3]`，为 `validate` 套上异常保护伞，并在 `svc_trainer.py` 注入 `torch.load(..., weights_only=False)` 补丁。

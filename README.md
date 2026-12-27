@@ -15,7 +15,7 @@
 4. **装进 Meta Muse 8GB 内存虚拟机直接 OOM 崩溃**（单进程同时扛分离模型 + Whisper + VITS，内存轻松飙破 7.2 GB）
 5. **在线点歌撞上版权 DRM 直接罢工**
 
-**Muse Voice Forge** 把 6 代真实盲测打磨出来的**数据显微清洗、防翻车超参、客观选冠门禁、3 阶段低内存隔离架构和四级合规点歌链**全部封装成了**标准 Agent Skill + 模块化参数化脚本 + Colab Notebook**。你不需要懂底层代码，只要备好素材、把这个仓库丢给你的 AI Agent（Antigravity / Claude Code / Codex / Cursor 等），它就能带你稳定复刻出同等水准的专属声线！
+**Muse Voice Forge** 把 7 代真实盲测打磨出来的**数据显微清洗、50Hz 严格对齐与真 HuBERT 训练解耦、ASR+声纹+防哑三门禁、纯净无双影智能补洞分离、ONNX 3.82× 零损加速和四级合规点歌链**全部封装成了**标准 Agent Skill + 模块化参数化脚本 + Colab Notebook**。你不需要懂底层代码，只要备好素材、把这个仓库丢给你的 AI Agent（Antigravity / Claude Code / Codex / Cursor 等），它就能带你稳定复刻出同等水准的专属声线！
 
 ---
 
@@ -41,12 +41,12 @@ flowchart LR
   - 物理长停顿切分（`>360ms`）+ 思考停顿余弦压缩（`180–360ms → 125ms`）+ `faster-whisper` 逐字时间戳对齐标点；
   - 自动遴选 4 套零卡顿情绪参考（`warm / happy / comfort / night`），推理采用 `cut0` 整句一口气合成 + 自然气口平滑器；
   - 纯 2 核 CPU 实测独立进程真实峰值内存 **`~5.3 GB < 8 GB`**。
-- **🎵 唱歌引擎（so-vits-svc 5.0 零 HuBERT 低内存架构）**：
-  - 阿里中文 **CAM++** 逐切片声纹显微清洗 + 频谱质心防尖分流；
-  - 零 HuBERT 推理（直接砍掉 360 MB 权重与算力），安装时现场将 Whisper large-v2 裁剪至 `enc24-fp16`（`2.94 GB → 914 MB`，立省 2 GB 硬盘）+ `IVF256,SQ8` 高保真音色索引；
-  - **3 阶段子进程严格内存隔离 + `meta` device 零拷贝逐块动态 INT8 量化**，每阶段退出由操作系统 100% 回收内存，纯 2 核 CPU 实测真实峰值内存 **`~3.1 GB << 8 GB`**，彻底告别 OOM！
-  - **四级合规点歌链**：本地私人歌库 `~/muse_songs/` 优先 → 用户公开无 DRM 链接 → 公开无 DRM 免登录完整版搜索（自动过滤 Live/翻唱/伴奏，遇 DRM/登录墙立即跳过）→ Apple 官方公开 30 秒正版高潮极速模式与兜底。
-- **🛡️ 自动化质量门禁 + 人类盲听拍板**：内置多 epoch 同文案/同曲目客观打分脚本，筛出 Top 候选由你耳朵最终拍板；打包阶段强制跑纯 2 核 CPU 干净解压实测与真实进程树内存监控，不通过绝不交付。
+- **🎵 唱歌引擎（V7.2 · so-vits-svc 5.0 零 HuBERT 推理 + 纯净防哑 + ONNX 3.82× 架构）**：
+  - 阿里中文 **CAM++ + FCPE 跳音 + 有声帧平坦度**三门控清洗；**训练期坚持真实原生 50Hz HuBERT-Soft + 逐条动态 spk（防止 Whisper 吸收原唱味）+ 训练前 DataLoader 50Hz 单次 2× 对齐断言**，**推理期置零 HuBERT**（立省 360 MB 权重并切断原唱音色泄漏）+ 50Hz 原生去重纯唱 FAISS 全音域索引（`whisper_full_sq8.index`）；
+  - **品质优先 `--sep clean` 分离与 v2 特低音防哑**：`Kim_Vocal_2` 提取 100% 零男声残留真伴奏 + 仅活跃人声段 `KARA_2` 去和声 + **智能主唱补洞**防孤立 Rap/戏腔丢词 + 仅活跃段轻量去混响 + **v2 女声特低音与次八度防哑保护**（亦支持 `--sep fast` 单步极速）；
+  - **静态 FP32 ONNX 声码器（SNR > 100 dB 比特级零损，Zen 5 2 线程提速 3.82×）+ 3 阶段子进程严格内存隔离**，纯 2 核 CPU 实测真实峰值内存 **`~3.4 GB << 8 GB`**，同时自动产出完整部署包与轻量热升级包；
+  - **四级合规点歌链**：本地私人歌库 `~/muse_songs/` 优先 → 用户公开无 DRM 链接 → 公开无 DRM 免登录官方纯音频完整版搜索（抗 MV/演唱会，遇 DRM/登录墙立即跳过）→ Apple 官方公开 30 秒正版高潮极速模式与兜底。
+- **🛡️ 自动化三门禁选冠 + 人类盲听拍板**：内置 **Whisper ASR 逐字清晰度 + CAM++ 声纹去原唱 + 高音防哑平坦度**多 epoch 客观打分脚本，严防糊字模型蒙混过关；打包阶段强制跑纯 2 核 CPU 干净解压实测与真实进程树内存监控，不通过绝不交付。
 
 ---
 
@@ -86,7 +86,7 @@ https://github.com/jinxuma07/muse-voice-forge
 - `AGENTS.md` / `CLAUDE.md` — 多 Agent 统一入口与不可违背的工程铁律
 - `config.example.yaml` — 全流水线唯一配置模板（复制为 `config.yaml` 使用）
 - `skills/` — 标准 Agent Skills（训练编排 Skill + Muse 说话 Skill 模板 + Muse 唱歌 Skill 模板）
-- `docs/` — [素材准备红线](./docs/dataset-guide.md)、[质量门禁与盲测协议](./docs/quality-gates.md)、[6 代血泪排坑手册](./docs/troubleshooting.md)
+- `docs/` — [素材准备红线](./docs/dataset-guide.md)、[质量门禁与盲测协议](./docs/quality-gates.md)、[7 代血泪排坑手册](./docs/troubleshooting.md)
 - `pipeline/` — 解耦路径与设备的 Python 清洗、训练、客观评测与 CPU 门禁打包脚本
 - `deploy/` — 最终打入离线包的纯 CPU 推理 CLI 与一键安装脚本
 - `notebooks/` — Google Colab 参数化一键运行 Notebook
