@@ -6,6 +6,15 @@
 
 ---
 
+## 🎧 效果演示（纯 2 核 CPU 离线推理）
+
+- **[点击下载 / 试听综合演示音频 `muse-voice-forge-demo.mp3`（约 40s，0.92 MB）](https://github.com/jinxuma07/muse-voice-forge/releases/download/demo-v1/muse-voice-forge-demo.mp3)**（Release 页面：[demo-v1](https://github.com/jinxuma07/muse-voice-forge/releases/tag/demo-v1)）
+  - `0:00 – 0:10`：说话引擎（`GPT-SoVITS v2Pro`）自然连贯开场介绍
+  - `0:10 – 0:40`：唱歌引擎（`so-vits-svc 5.0`）副歌翻唱演示
+  - *注：演示音频托管于 GitHub Release 附件，不占用仓库 Git 历史；仅供非商业技术效果展示，明确标注为 AI 合成音色。*
+
+---
+
 ## ✨ 为什么做这个仓库？
 
 很多人照着零散教程训出来的语音模型，经常遇到五大通病：

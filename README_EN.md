@@ -6,6 +6,15 @@
 
 ---
 
+## 🎧 Audio Demo (2-vCPU Offline Inference)
+
+- **[Listen / Download `muse-voice-forge-demo.mp3` (~40s, 0.92 MB)](https://github.com/jinxuma07/muse-voice-forge/releases/download/demo-v1/muse-voice-forge-demo.mp3)** (Release page: [demo-v1](https://github.com/jinxuma07/muse-voice-forge/releases/tag/demo-v1))
+  - `0:00 – 0:10`: Speech engine (`GPT-SoVITS v2Pro`) intro clip
+  - `0:10 – 0:40`: Singing engine (`so-vits-svc 5.0`) chorus demo
+  - *Note: Hosted as a GitHub Release asset (kept out of Git history) strictly for non-commercial AI synthesis demonstration.*
+
+---
+
 ## Why Muse Voice Forge?
 
 Rather than offering another bare-bones training tutorial, this repository encodes 7 generations of production lessons directly into **Agent Skills + parameterized scripts + automated quality gates** so that **anyone can hand this repo to their AI coding agent (Antigravity, Claude Code, Codex, Cursor, etc.) and reproduce production-grade results**:
