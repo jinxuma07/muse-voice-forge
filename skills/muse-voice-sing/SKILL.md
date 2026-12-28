@@ -18,12 +18,25 @@ description: 使用永久离线部署在本机的专属低内存歌唱引擎（s
      ```bash
      ~/.local/bin/{{BIN_NAME}} --url "<公开链接>" -o /tmp/muse_song.mp3
      ```
+   - 若由你主动去 YouTube 等平台挑选链接后再传入 `--url`，**必须遵守下方「音源选择硬限制」**，优先选择官方录音室人声纯音频（`- Topic` / `Provided to YouTube` / `Official Audio`），不要挑现场演唱会、综艺舞台、剧情 MV 或无声纯伴奏。
 3. **Tier 3 · 公开完整版搜索（`--search "歌名 歌手" --full`）**
    - 当用户明确要求唱**完整版**且本地歌库未命中时，带上 `--full`：
      ```bash
      ~/.local/bin/{{BIN_NAME}} --search "歌名 歌手" --full -o /tmp/muse_song_full.mp3
      ```
-   - 脚本仅尝试公开、无 DRM、免登录的视频音频源，自动屏蔽 MV/音乐会/Live/剧情/翻唱/伴奏，并优先选择官方纯音频母带（`Provided to YouTube` / 纯享歌词版），避免 MV 片头剧情音效或胶片噪点污染前奏；若目标曲目受版权 DRM 或登录限制无法下载，会**自动优雅降级**至 Tier 4 的 30 秒正版高潮，并提示用户发送本地音频文件即可唱全曲。
+   - 脚本仅尝试公开、无 DRM、免登录的视频音频源，自动屏蔽 MV/音乐会/Live/剧情/翻唱/伴奏，并优先选择官方录音室纯音频母带（`Provided to YouTube` / `- Topic` / `Official Audio` / 纯享歌词版），避免现场混响、观众欢呼或 MV 片头剧情音效污染翻唱；若目标曲目受版权 DRM 或登录限制无法下载，会**自动优雅降级**至 Tier 4 的 30 秒正版高潮，并提示用户发送本地音频文件即可唱全曲。
+
+## YouTube 选曲与音源选择硬限制（必须严格遵守）
+只要是由你自行去 YouTube 搜索或选链接准备翻唱，请务必遵守以下准则（**我们要的是「带原唱人声的录音室纯音频」，不是现场版，也不是无声纯伴奏**）：
+- **优先选用（Studio Recording / Official Audio）**：
+  - `Provided to YouTube` / 官方 `- Topic` 频道发布的专辑原版音源；
+  - `Official Audio`、`Studio Version`、录音室版、专辑版、静态封面纯歌词版（Lyric Video）。
+- **严禁选用（看到直接跳过）**：
+  - 现场演出类：`Live`、现场版、演唱会、音乐会、音乐节、巡演、LiveHouse、Unplugged/不插电、跨年/晚会/盛典、综艺节目舞台、打歌舞台、直拍、饭拍、现场清唱/消音；
+  - 带剧情/环境噪点的 MV：`Official MV` / `Music Video` / 剧情版 / 微电影版（开头对白、环境音、胶片杂音会导致前奏异响）；
+  - 非原唱独唱类：他人翻唱（`Cover` / AI 翻唱）、多人合唱/群唱、`DJ` / `Remix` / 电音改编、加速/降调版；
+  - 无歌声类：纯伴奏、`Instrumental`、`Karaoke`/卡拉 OK、纯钢琴/吉他/琵琶等器乐演奏版。
+- **宁缺毋滥**：若搜不到干净的录音室原版纯音频（只剩 Live/MV 或受 DRM/登录限制），不要勉强拿现场版凑数；请优雅回退至 Tier 4（Apple 官方公开 30 秒正版高潮），并提示用户把本地音频存入 `~/muse_songs/` 后再唱整首。
 4. **Tier 4 · 日常极速 30 秒正版高潮（默认推荐，不加 `--full`）**
    - 当用户说“唱一段《xxx》”或日常点歌时，直接运行：
      ```bash

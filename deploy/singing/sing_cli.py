@@ -47,17 +47,28 @@ LOCAL_SONGS_DIR = os.path.expanduser(os.environ.get("MVF_LOCAL_SONGS_DIR", "~/mu
 
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".wav", ".ogg", ".opus", ".aac"}
 BAN_WORDS = [
-    "live", "现场", "現場", "演唱会", "演唱會", "音乐会", "音樂會", "线上", "線上",
-    "remix", "dj", "伴奏", "钢琴", "鋼琴", "琵琶", "演奏", "合唱", "cover", "翻唱",
-    "纯音乐", "純音樂", "卡拉ok", "karaoke", "instrumental", "教学", "教學",
-    "解说", "解說", "reaction", "ai翻唱", "music video", "剧情", "劇情",
+    "现场", "現場", "演唱会", "演唱會", "音乐会", "音樂會", "音乐节", "音樂節",
+    "巡演", "巡回", "巡迴", "线上", "線上", "不插电", "不插電",
+    "跨年", "晚会", "晚會", "盛典", "典礼", "典禮", "春晚",
+    "伴奏", "钢琴", "鋼琴", "琵琶", "演奏", "合唱", "翻唱", "翻奏", "二创", "二創",
+    "纯音乐", "純音樂", "卡拉ok", "教学", "教學", "清唱", "消音", "打歌",
+    "解说", "解說", "ai翻唱", "剧情", "劇情",
     "微电影", "微電影", "预告", "預告", "花絮", "拍摄", "拍攝", "采访", "採訪",
     "综艺", "綜藝", "舞台", "直拍", "饭拍", "飯拍", "剪辑", "剪輯", "鬼畜",
+    "我是歌手", "声生不息", "聲生不息", "天赐的声音", "天賜的聲音",
+    "中国好声音", "中國好聲音", "蒙面唱将", "蒙面唱將",
 ]
-MV_RE = re.compile(r"(?<![a-z])(?:official\s*)?m\.?v\.?(?![a-z])", re.IGNORECASE)
+# 英文黑名单改用词边界正则，避免误杀 believe / alive / discover / adjust 等正常歌名
+MV_RE = re.compile(
+    r"(?<![a-z])(?:official\s*)?m\.?v\.?(?![a-z])"
+    r"|(?<![a-z])(?:music\s+video|live(?:\s*house)?|concert|tour|festival|fancam"
+    r"|unplugged|acoustic|karaoke|instrumental|remix|cover|dj|reaction|stage|session)(?![a-z])",
+    re.IGNORECASE,
+)
 GOOD_AUDIO_HINTS = (
-    "official audio", "audio", "lyric", "歌词", "歌詞", "纯享", "純享",
-    "无损", "無損", "flac", "高音质", "高音質",
+    "provided to youtube", "- topic", "official audio", "studio", "录音室", "錄音室",
+    "专辑", "專輯", "原版", "官方音源", "audio", "lyric", "歌词", "歌詞",
+    "纯享", "純享", "无损", "無損", "flac", "高音质", "高音質",
 )
 
 
@@ -287,7 +298,7 @@ def search_apple_master(query: str, out_m4a: str) -> Tuple[Optional[str], Option
             if not pu:
                 continue
             low_tn = tn.lower()
-            if any(b in low_tn for b in BAN_WORDS):
+            if any(b in low_tn for b in BAN_WORDS) or MV_RE.search(low_tn):
                 continue
             if "—" in tn or "/" in tn:
                 continue
