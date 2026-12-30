@@ -38,10 +38,12 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GSV_DIR = os.environ.get("GSV_DIR", os.path.join(BASE_DIR, "GPT-SoVITS"))
 
 STYLE_PRESETS = {
-    "warm":    {"temp": 0.80, "speed": 1.04, "top_k": 12, "top_p": 0.86, "aux": "comfort"},
-    "happy":   {"temp": 0.86, "speed": 1.06, "top_k": 14, "top_p": 0.88, "aux": "warm"},
-    "comfort": {"temp": 0.78, "speed": 1.02, "top_k": 12, "top_p": 0.85, "aux": "warm"},
-    "night":   {"temp": 0.76, "speed": 1.00, "top_k": 10, "top_p": 0.84, "aux": "comfort"},
+    "warm":    {"temp": 0.86, "speed": 1.01, "top_k": 15, "top_p": 0.88, "aux": "story"},
+    "happy":   {"temp": 0.92, "speed": 1.04, "top_k": 16, "top_p": 0.90, "aux": "warm"},
+    "comfort": {"temp": 0.84, "speed": 0.99, "top_k": 14, "top_p": 0.87, "aux": "night"},
+    "night":   {"temp": 0.82, "speed": 0.97, "top_k": 12, "top_p": 0.86, "aux": "comfort"},
+    "playful": {"temp": 0.94, "speed": 1.03, "top_k": 18, "top_p": 0.91, "aux": "warm"},
+    "story":   {"temp": 0.88, "speed": 1.01, "top_k": 15, "top_p": 0.89, "aux": "warm"},
 }
 
 
@@ -113,7 +115,9 @@ def _resolve_default_weight(ext: str) -> str:
         m = json.load(open(manifest_p, encoding="utf-8"))
         key = "gpt_ckpt" if ext == ".ckpt" else "s2_ckpt"
         if m.get(key):
-            return os.path.join(BASE_DIR, m[key])
+            cand = os.path.join(BASE_DIR, m[key])
+            if os.path.exists(cand):
+                return cand
     for fn in sorted(os.listdir(BASE_DIR)):
         if fn.endswith(ext):
             return os.path.join(BASE_DIR, fn)
@@ -125,8 +129,8 @@ def main() -> None:
     parser.add_argument("text", nargs="?", help="要合成的中文文本")
     parser.add_argument("-o", "--output", default="output.mp3", help="输出路径 (.mp3 或 .wav)")
     parser.add_argument("--text-file", help="从文本文件读取")
-    parser.add_argument("--style", choices=["warm", "happy", "comfort", "night"], default="warm",
-                        help="情绪风格: warm(暖心默认) / happy(元气开心) / comfort(温柔安慰) / night(深夜轻语)")
+    parser.add_argument("--style", choices=["warm", "happy", "comfort", "night", "playful", "story"], default="warm",
+                        help="情绪风格: warm(暖心默认) / happy(元气开心) / comfort(温柔安慰) / night(深夜轻语) / playful(撒娇吐槽) / story(娓娓道来)")
     parser.add_argument("--lang", default="all_zh", help="文本语种 (默认 all_zh，可改 zh/en/ja/auto)")
     parser.add_argument("--speed", type=float, default=None, help="覆盖语速倍率")
     parser.add_argument("--temp", type=float, default=None, help="覆盖情感温度")
@@ -165,12 +169,16 @@ def main() -> None:
     pre_dir = os.path.join(gsv_dir, "GPT_SoVITS", "pretrained_models")
     os.makedirs(os.path.join(pre_dir, "fast_langdetect"), exist_ok=True)
 
-    refs_meta_p = os.path.join(args.refs_dir, "refs_meta.json")
+    refs_meta_p = os.path.join(args.refs_dir, "refs_v7_meta.json")
+    if not os.path.exists(refs_meta_p):
+        refs_meta_p = os.path.join(args.refs_dir, "refs_meta.json")
     refs = json.load(open(refs_meta_p, encoding="utf-8"))
+    style_key = args.style if args.style in refs else "warm"
     preset = STYLE_PRESETS[args.style]
-    ref_audio = os.path.join(args.refs_dir, refs[args.style]["wav"])
-    ref_text = refs[args.style]["text"]
-    aux_audio = os.path.join(args.refs_dir, refs[preset["aux"]]["wav"])
+    ref_audio = os.path.join(args.refs_dir, refs[style_key]["wav"])
+    ref_text = refs[style_key]["text"]
+    aux_key = preset["aux"] if preset["aux"] in refs else style_key
+    aux_audio = os.path.join(args.refs_dir, refs[aux_key]["wav"])
 
     use_cuda = torch.cuda.is_available()
     device = "cuda" if use_cuda else "cpu"
@@ -186,6 +194,11 @@ def main() -> None:
             "bert_base_path": os.path.join(pre_dir, "chinese-roberta-wwm-ext-large"),
         }
     }))
+    if not use_cuda:
+        for _attr in ("cnhuhbert_model", "bert_model", "t2s_model", "vits_model", "sv_model"):
+            _m = getattr(tts, _attr, None)
+            if _m is not None and hasattr(_m, "float"):
+                _m.float()
     t_load = time.time() - t0
 
     t1 = time.time()
