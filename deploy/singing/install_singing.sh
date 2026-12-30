@@ -15,8 +15,12 @@ cp -rf "$SCRIPT_DIR/sep_models/"*      "$INSTALL_DIR/sep_models/"
 cp -rf "$SCRIPT_DIR/sovits5_infer/"*   "$INSTALL_DIR/sovits5_infer/"
 cp -f  "$SCRIPT_DIR/music_manifest.json" "$INSTALL_DIR/" 2>/dev/null || true
 cp -f  "$SCRIPT_DIR/sing_cli.py"       "$INSTALL_DIR/"
+cp -f  "$SCRIPT_DIR/muse_sing.py"      "$INSTALL_DIR/" 2>/dev/null || true
+cp -f  "$SCRIPT_DIR/style_transfer_v10.py" "$INSTALL_DIR/" 2>/dev/null || true
 cp -f  "$SCRIPT_DIR/SKILL.md"          "$INSTALL_DIR/" 2>/dev/null || true
+cp -f  "$SCRIPT_DIR/SKILL_v9_music.md" "$INSTALL_DIR/" 2>/dev/null || true
 chmod +x "$INSTALL_DIR/sing_cli.py"
+chmod +x "$INSTALL_DIR/muse_sing.py" 2>/dev/null || true
 
 echo "=== [2/5] 准备独立 Python 3.10 虚拟环境 (uv 极速隔离) ==="
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"

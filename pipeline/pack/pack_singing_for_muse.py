@@ -103,9 +103,33 @@ def main() -> None:
                 pyf.write_text(nt, encoding="utf-8")
 
         shutil.copy2(REPO_ROOT / "deploy" / "singing" / "sing_cli.py", stage / "sing_cli.py")
+        shutil.copy2(REPO_ROOT / "deploy" / "singing" / "style_transfer_v10.py", stage / "style_transfer_v10.py")
         shutil.copy2(REPO_ROOT / "deploy" / "singing" / "install_singing.sh", stage / "install_singing.sh")
         os.chmod(stage / "sing_cli.py", 0o755)
         os.chmod(stage / "install_singing.sh", 0o755)
+
+        # 可选收集 V10.0 个人唱腔风格迁移器 ONNX / PCA 与四维风格声纹原型
+        style_onnx_name = ""
+        style_pca_name = ""
+        cand_style_onnx = sg.get("selected_style_onnx") or str(dirs["singing_models"] / f"{voice_id}_style_f0.onnx")
+        if not Path(cand_style_onnx).is_file():
+            cand_style_onnx = str(dirs["singing_models"] / "style_f0.onnx")
+        if Path(cand_style_onnx).is_file():
+            shutil.copy2(cand_style_onnx, stage / "models" / Path(cand_style_onnx).name)
+            style_onnx_name = Path(cand_style_onnx).name
+        cand_style_pca = sg.get("selected_style_pca") or str(dirs["singing_models"] / "ppg_pca12.npz")
+        if Path(cand_style_pca).is_file():
+            shutil.copy2(cand_style_pca, stage / "models" / Path(cand_style_pca).name)
+            style_pca_name = Path(cand_style_pca).name
+        for sk in ("tender", "gufeng", "bright"):
+            for sp_cand in (
+                dirs["singing_models"] / f"{voice_id}_v10_{sk}.spk.npy",
+                dirs["singing_models"] / f"{voice_id}_{sk}.spk.npy",
+                dirs["singing_models"] / f"style_{sk}.spk.npy",
+            ):
+                if sp_cand.is_file():
+                    shutil.copy2(sp_cand, stage / "models" / sp_cand.name)
+                    break
 
         # 自动将 VITS BigVGAN 声码器零损导出为静态 FP32 ONNX（AMD Zen 5 真机实测提速 3.82x，缺失 onnx 时优雅跳过并回退 PyTorch）
         dec_onnx_name = ""
@@ -127,9 +151,13 @@ def main() -> None:
             print(f"  [提示] 跳过 VITS ONNX 导出（部署端将自动回退 PyTorch remove_weight_norm）: {e}")
 
         bin_name = str(dep.get("singing_bin_name", "muse-sing"))
-        (stage / "SKILL.md").write_text(_render_skill(display_name, bin_name), encoding="utf-8")
+        rendered_skill = _render_skill(display_name, bin_name)
+        (stage / "SKILL.md").write_text(rendered_skill, encoding="utf-8")
+        (stage / "SKILL_v9_music.md").write_text(rendered_skill, encoding="utf-8")
+        shutil.copy2(stage / "sing_cli.py", stage / "muse_sing.py")
+        os.chmod(stage / "muse_sing.py", 0o755)
         manifest = {
-            "version": "V7.2",
+            "version": "V10.0" if style_onnx_name else "V9.0",
             "voice_id": voice_id,
             "display_name": display_name,
             "infer_ckpt": infer_ckpt.name,
@@ -137,8 +165,13 @@ def main() -> None:
             "spk_npy": spk_npy.name,
             "whisper_index": w_index.name,
             "base_yaml": base_yaml.name,
-            "whisper_ratio": float(sg.get("whisper_ratio", 0.78)),
+            "style_onnx": style_onnx_name or "style_f0.onnx",
+            "style_pca": style_pca_name or "ppg_pca12.npz",
+            "sing_style": str(sg.get("sing_style", "auto")),
+            "style_strength": float(sg.get("style_strength", 0.72)),
+            "whisper_ratio": float(sg.get("whisper_ratio", 0.82)),
             "sep_mode": str(sg.get("sep_mode", "clean")),
+            "tone": str(sg.get("tone", "natural")),
             "low_rescue": bool(sg.get("low_rescue", True)),
             "pitch_sweet_low_midi": float(sg.get("pitch_sweet_low_midi", 62.0)),
             "pitch_sweet_high_midi": float(sg.get("pitch_sweet_high_midi", 63.5)),
@@ -157,7 +190,7 @@ def main() -> None:
 
         hot_path = out_deploy / f"{pack_name}_hot_upgrade.tar.gz"
         with tarfile.open(hot_path, "w:gz") as tf:
-            for rel in ["sing_cli.py", "music_manifest.json", "SKILL.md"]:
+            for rel in ["sing_cli.py", "muse_sing.py", "style_transfer_v10.py", "music_manifest.json", "SKILL.md", "SKILL_v9_music.md"]:
                 tf.add(stage / rel, arcname=rel)
             for mf in (stage / "models").iterdir():
                 if mf.is_file():

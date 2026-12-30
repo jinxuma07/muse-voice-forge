@@ -77,6 +77,22 @@ def _patch_sovits5_compat(repo_dir: Path) -> None:
             )
             trainer_py.write_text(patch_hdr + ttxt, encoding="utf-8")
 
+    # 5. [V9 核心] SynthesizerTrn.forward 注入 50% 随机 HuBERT 模态 Dropout，消除训练期(真实HuBERT+噪声)与推理期(零HuBERT)分布偏移
+    models_py = repo_dir / "vits" / "models.py"
+    if models_py.exists():
+        mtxt = models_py.read_text(encoding="utf-8", errors="ignore")
+        target_ln = "vec = vec + torch.randn_like(vec) * 2  # Perturbation"
+        if "MVF_V9_HUBERT_MODALITY_DROPOUT" not in mtxt and target_ln in mtxt:
+            mtxt = mtxt.replace(
+                target_ln,
+                target_ln
+                + "\n        if self.training:  # MVF_V9_HUBERT_MODALITY_DROPOUT\n"
+                + "            _hub_mask = (torch.rand(vec.size(0), 1, 1, device=vec.device) >= 0.50).to(vec.dtype)\n"
+                + "            vec = vec * _hub_mask",
+                1,
+            )
+            models_py.write_text(mtxt, encoding="utf-8")
+
     # 4. vits_extend/train.py 验证绘图保护伞（防止验证图报错中断整个长训练）
     train_py = repo_dir / "vits_extend" / "train.py"
     if train_py.exists():
@@ -135,11 +151,39 @@ def _assert_dataloader_50hz_alignment(repo_dir: Path, hp_data: dict, expect_real
         os.chdir(orig_cwd)
 
 
-def _export_infer_weight(full_ckpt: Path, infer_out: Path) -> None:
+def _compute_trained_pitch_bounds(repo_dir: Path, pitch_dir: Path, min_frames: int = 120) -> tuple[int, int]:
+    """统计训练集在 f0_to_coarse (1..255, bin1 为无声帧) 上的真实有声覆盖边界 [b_lo, b_hi]。"""
+    if str(repo_dir) not in sys.path:
+        sys.path.insert(0, str(repo_dir))
+    from vits.utils import f0_to_coarse  # type: ignore
+
+    counts = np.zeros(256, dtype=np.int64)
+    for pf in sorted(pitch_dir.rglob("*.pit.npy")):
+        coarse = f0_to_coarse(np.load(str(pf)))
+        counts += np.bincount(coarse, minlength=256)[:256]
+    trained = np.where(counts[2:] >= min_frames)[0] + 2
+    if len(trained) == 0:
+        return 36, 191
+    return int(trained.min()), int(trained.max())
+
+
+def _export_infer_weight(full_ckpt: Path, infer_out: Path, pitch_bounds: tuple[int, int] | None = None) -> None:
     import torch
 
     ck = torch.load(str(full_ckpt), map_location="cpu", weights_only=False)
-    model_g = ck["model_g"] if "model_g" in ck else ck
+    raw_g = ck["model_g"] if "model_g" in ck else ck
+    model_g = {k: (v.detach().cpu().clone() if hasattr(v, "detach") else v) for k, v in raw_g.items()}
+    # V9: 将未充分训练的极端低/高音离散桶平滑锚定至目标歌手真实边界，彻底清除底模残留男声先验
+    if pitch_bounds is not None and "enc_p.pit.weight" in model_g:
+        b_lo, b_hi = pitch_bounds
+        pw = model_g["enc_p.pit.weight"].clone()
+        low_anchor = pw[b_lo : min(255, b_lo + 4)].mean(dim=0)
+        high_anchor = pw[max(2, b_hi - 3) : b_hi + 1].mean(dim=0)
+        for b in range(2, b_lo):
+            pw[b] = low_anchor
+        for b in range(b_hi + 1, 256):
+            pw[b] = high_anchor
+        model_g["enc_p.pit.weight"] = pw
     torch.save({"model_g": model_g}, str(infer_out))
 
 
@@ -193,9 +237,9 @@ def main() -> None:
     subprocess.run([py, "prepare/preprocess_spec.py", "-w", "data_svc/waves-32k", "-s", "data_svc/specs"], cwd=str(repo_dir), env=env, check=True)
     subprocess.run([py, "prepare/preprocess_train.py"], cwd=str(repo_dir), env=env, check=True)
 
-    # 可选高音强混精华切片温和 2x 平衡
+    # V9 默认关闭高音 2x 过采样以防 2-6kHz 频段发尖（仅在显式开启时生效）
     rep_p = ds_dir / "singing_dataset_report.json"
-    if bool(sg.get("oversample_high_belt_2x", True)) and rep_p.exists():
+    if bool(sg.get("oversample_high_belt_2x", False)) and rep_p.exists():
         rep = json.loads(rep_p.read_text(encoding="utf-8"))
         hi_stems = {c["stem"] for c in rep.get("clips", []) if c.get("is_high_belt")}
         train_txt = repo_dir / "files" / "train.txt"
@@ -212,7 +256,9 @@ def main() -> None:
     hp["train"]["batch_size"] = int(sg.get("batch_size", 16))
     hp["train"]["learning_rate"] = float(sg.get("learning_rate", 5e-5))
     hp["train"]["accum_step"] = int(sg.get("accum_step", 2))
-    hp["train"]["epochs"] = int(sg.get("epochs", 36))
+    target_max_epoch = int(sg.get("epochs", 40))
+    # 注意：so-vits-svc 5.0 train.py 使用 range(init_epoch, hp.train.epochs)，故需 +1 确保最后一轮被执行并存盘
+    hp["train"]["epochs"] = target_max_epoch + 1
     hp["train"]["pretrain"] = str(pretrain_pth)
     hp["log"]["save_interval"] = int(sg.get("save_every_epoch", 5))
     hp["log"]["eval_interval"] = int(sg.get("eval_every_epoch", 10))
@@ -235,14 +281,16 @@ def main() -> None:
         check=True,
     )
 
-    print("=== [5/5] 导出各候选 epoch 轻量推理权重供三门禁盲测选冠 ===")
+    print("=== [5/5] 导出各候选 epoch 轻量推理权重（含未训练极端音高桶平滑钳位）供门禁盲测选冠 ===")
+    pitch_bounds = _compute_trained_pitch_bounds(repo_dir, ds_dir / "pitch")
+    print(f"  实测有声音高桶覆盖区间: [{pitch_bounds[0]} .. {pitch_bounds[1]}] (区间外极端桶已清除预训练男声残留)")
     raw_ckpt_dir = Path(hp["log"]["pth_dir"]) / voice_id
     out_infer_dir = dirs["singing_models"] / "infer_ckpts"
     out_infer_dir.mkdir(parents=True, exist_ok=True)
     exported = 0
     for pt in sorted(raw_ckpt_dir.glob("*.pt")):
         dst = out_infer_dir / f"{pt.stem}_infer.pth"
-        _export_infer_weight(pt, dst)
+        _export_infer_weight(pt, dst, pitch_bounds=pitch_bounds)
         exported += 1
     print(f"=== 唱歌精训完成！已导出 {exported} 个候选推理权重至 {out_infer_dir}，下一步请运行 eval_singing_candidates.py ===")
 

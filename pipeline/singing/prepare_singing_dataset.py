@@ -359,9 +359,13 @@ def main() -> None:
         # CRITICAL: 磁盘必须保存原生 50Hz！vits/data_utils.py 会自行执行 np.repeat(ppg, 2, 0)！
         np.save(str(whisper_dir / f"{stem}.ppg.npy"), feat50)
 
-        all_50hz.append(feat50)
+        # V9: 仅将有声歌唱帧 (pit50 > 60Hz) 纳入 FAISS 索引，0% 混入静音/换气帧！
+        pit50 = pit[0::2][: len(feat50)]
+        v_mask = pit50 > 60.0
+        v_feat = feat50[v_mask] if int(np.sum(v_mask)) >= 10 else feat50
+        all_50hz.append(v_feat)
         if rec["centroid_hz"] <= max_warm_cent and rec["med_midi"] <= 66.0:
-            warm_50hz.append(feat50)
+            warm_50hz.append(v_feat)
 
     del w_model
     gc.collect()
@@ -372,20 +376,39 @@ def main() -> None:
     _build_faiss_sq8(warm_50hz or all_50hz, dirs["singing_models"] / "whisper_warm_sq8.index", max_frames=int(sg.get("faiss_max_frames_warm", 70000)))
 
     # 4. 提取真实 50Hz HuBERT-Soft (vec.npy) + 真实逐条 Speaker Embedding (spk.npy)
+    # CRITICAL: so-vits-svc 5.0 的 prepare/preprocess_*.py 内部拼接 f"./{dataset_path}/{spks}"，
+    # 传入绝对路径会变成 ".//abs/path" 导致 0 条提取！必须先软链到 data_svc 并传入相对路径 data_svc/...！
     print("=== [4/4] 提取真实 50Hz HuBERT-Soft (训练解耦) 与逐条 Speaker Embedding ===")
     train_real_hubert = bool(sg.get("train_with_real_hubert", True))
     _ensure_hubert_and_speaker(sovits_repo, dirs["cache"])
+    data_svc = sovits_repo / "data_svc"
+    if data_svc.is_symlink():
+        data_svc.unlink()
+    elif data_svc.exists():
+        shutil.rmtree(data_svc)
+    data_svc.mkdir(parents=True, exist_ok=True)
+    for sub in ["waves-32k", "whisper", "hubert", "pitch", "speaker"]:
+        os.symlink(str(ds_dir / sub), str(data_svc / sub))
+
     env = os.environ.copy()
     env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
     env["MPLBACKEND"] = "Agg"
 
     if train_real_hubert:
         subprocess.run(
-            [sys.executable, "prepare/preprocess_hubert.py", "-w", str(ds_dir / "waves-32k"), "-v", str(ds_dir / "hubert")],
+            [sys.executable, "prepare/preprocess_hubert.py", "-w", "data_svc/waves-32k", "-v", "data_svc/hubert"],
             cwd=str(sovits_repo),
             env=env,
             check=True,
         )
+        for rec in kept_meta:
+            stem = rec["stem"]
+            n50 = np.load(str(whisper_dir / f"{stem}.ppg.npy")).shape[0]
+            vp = hubert_dir / f"{stem}.vec.npy"
+            va = np.load(str(vp))
+            if len(va) != n50:
+                va = va[:n50] if len(va) > n50 else np.pad(va, ((0, n50 - len(va)), (0, 0)), mode="edge")
+                np.save(str(vp), np.ascontiguousarray(va, dtype=np.float32))
     else:
         for rec in kept_meta:
             stem = rec["stem"]
@@ -393,7 +416,7 @@ def main() -> None:
             np.save(str(hubert_dir / f"{stem}.vec.npy"), np.zeros((n50, 256), dtype=np.float32))
 
     subprocess.run(
-        [sys.executable, "prepare/preprocess_speaker.py", str(ds_dir / "waves-32k"), str(ds_dir / "speaker")],
+        [sys.executable, "prepare/preprocess_speaker.py", "data_svc/waves-32k", "data_svc/speaker"],
         cwd=str(sovits_repo),
         env=env,
         check=True,
