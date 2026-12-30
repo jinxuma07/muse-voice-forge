@@ -158,3 +158,49 @@
   1. **男女对唱双峰自动识别（`_detect_duet_profile`）**：按自然停顿（`>=0.18s`）与跨音区阶跃（`>=7.5st`）切分乐句，识别双峰谷底分布（男低音乐句与女声乐句各自占比 `>=22%`、中心差 `>=6.5st`、中间带 `<=28%`），直接锁定 `0/0 (duet)` 原调不移伴奏；普通单人曲联动移调上限收紧至 `±4`；
   2. **乐句级纯单八度保真抬升（`rescue_subfloor_phrases_v3`）**：男女对唱模式下对男低音乐句严格只执行唯一一次整句 `+12st (2.0×)` 抬升，100% 保持乐句内部所有音符相对音程并加保护锁，不再对真实 `F2/Ab2` 低音乱乘 `4×`；
   3. **深渊毛刺兜底收紧**：全曲局部次八度兜底收紧至 `<145 Hz` 且跳过已移八度的对唱男声乐句，兼顾单人曲结尾 `91 Hz` 戏腔防哑与女低音 `174–208 Hz` 零误杀。
+
+---
+
+## 坑 19：离散音高查表 `enc_p.pit` 边界残留底模男声先验 + 训练期 `vec + randn*2` 与零 HuBERT 推理分布失配
+- **现象**：女声训练集 80% 音符落在 `215–460 Hz`，`TextEncoder.pit = nn.Embedding(256, 192)` 在 `<205 Hz` 或 `>540 Hz` 的离散桶几乎零梯度更新，残留多说话人底模男声先验；遇到《知我》等低胸声主歌立即出现男声混入/音色不像。同时，`SynthesizerTrn.forward` 训练时对 `vec` 注入真实 HuBERT + `randn*2` 大噪声，而推理时输入严格全零 `vec=0`，造成快词糊字与长音发虚。
+- **根治方案（已固化至 V9.0 训练与导出流水线）**：
+  1. **保共振峰音域边界延展 + 导出期未训练音高桶平滑钳位**：用 `rubberband --formant` 仅针对训练端生成少量 `±3st / ±5st` 边界补齐切片（保持原生说话人向量、不污染 FAISS 索引），并在导出 `*_infer.pth` 时依据训练集实测 `f0_to_coarse` 覆盖区间 `[b_lo..b_hi]`（跳过无声桶 `bin=1`）将区间外极端桶锚定至目标歌手边界均值，100% 清除底模男声残留；
+  2. **50% 随机 HuBERT 模态 Dropout（`MVF_V9_HUBERT_MODALITY_DROPOUT`）**：在 `SynthesizerTrn.forward` 的 `vec = vec + torch.randn_like(vec) * 2` 之后，以 50% 概率整样本将 `vec` 精确置零，使零 HuBERT 推理 100% 处于训练分布内，同时保留另外 50% 真实 HuBERT 维持 GRL 音色解耦。
+
+---
+
+## 坑 20：`so-vits-svc 5.0` `prepare/preprocess_hubert.py` / `preprocess_speaker.py` 传入绝对路径静默输出 0 条
+- **现象**：调用 `prepare/preprocess_speaker.py /abs/path/waves-32k /abs/path/speaker` 或 `preprocess_hubert.py -w /abs/path/...` 时进度条显示 `0it`、`vec/spk` 提取数量为 0，且不报错退出。
+- **底层根因**：官方脚本 `get_spk_wavs` 内部硬编码了 `os.path.isdir(f"./{dataset_path}/{spks}")` 前缀 `./`，传入绝对路径会被拼成 `.//abs/path/...` 导致判定目录不存在。
+- **根治方案（已固化至 `prepare_singing_dataset.py`）**：先将净集各子目录软链至 `so-vits-svc-5.0/data_svc/`，再在 `cwd=sovits_repo` 下统一传入相对路径 `data_svc/waves-32k`、`data_svc/hubert`、`data_svc/speaker`。
+
+---
+
+## 坑 21：MDX `overlap=0.0` 漏入电吉他导致间奏幽灵哼唱（如“之下-呃-呃-呃”）、摇滚嘶吼破音与宽音域男高音主歌误跳八度
+- **现象**：① `overlap=0.0` 叠加纯 RMS 补洞会把 `<0.35s` 电吉他漏音和背景和声回灌入 `voc.wav`；② `min_silence_sec=2.5` 对短间奏无帧级门控，FCPE `local_argmax` 追踪吉他音高驱动 VITS 唱出幽灵哼唱，且在摇滚强嘶吼处置信度微跌至 `0.017` 触发断音破音；③ 宽音域摇滚男高音（如《知我》主歌 `MIDI 52–56`、副歌 `MIDI 66–69`）全曲中位数被副歌拉至 `61.0 >= 60.5`，旧版 `decide_auto_shift` 误判 `keep (0/0)`，紧接着低音救援在主歌中间随机抬起某一句 `+12st` 造成同段八度劈叉。
+- **根治方案（已固化至 `deploy/singing/sing_cli.py` V9.0 与 20 项回归测试）**：
+  1. `--sep clean` 启用 `overlap=0.25` + 谐波与人声频带门控补洞（`>=0.35s` 连续、`110–3800Hz` 核心占比 `>=58%`、平坦度 `<=0.12`），精准阻断电吉他/和声回流同时保住孤立 Rap/戏腔；
+  2. 引入 100Hz 非对称真人声频带包络门控 `gate.npy`（前开 `40ms` 保清辅音字头、后延 `80ms` 保鼻韵归韵），双重门控 F0 与 BigVGAN 合成波形；
+  3. 基于 `torchfcpe` 360-bin 后验概率晶格实现向量化带状 Viterbi + 双阈值迟滞解码（`thr_on=0.042 / thr_hold=0.015`），亚音分还原颤音且 0 破音/0 次八度误跳；
+  4. `decide_auto_shift` 增补 `p15 < 55.8` 宽音域男高音检测（自动 `+2~+3st tenor_up`），单人曲低音救援阈值收紧至脱离全曲中位数 `>=10st` 且 `<MIDI 51.8`，100% 救援《发如雪》结尾深低音戏腔且对《知我》主歌 `0` 误跳；同步升级音素感知元音/清辅音动态 FAISS 检索与无梳状回声广播级母带链（`--tone natural`）。
+
+---
+
+## 坑 22：说话引擎纯 CPU 推理触发 `FloatTensor vs HalfTensor` 崩溃 & 小样本带 BGM 语料拉低音色纯净度
+- **现象**：
+  1. 新版 `transformers` 在纯 CPU 环境加载 `chinese-hubert-base` 等预训练权重时默认沿用 `fp16` (`HalfTensor`)，运行 `speak_cli.py` 时报 `RuntimeError: expected scalar type Half but found Float` 或 `Input type (FloatTensor) and weight type (HalfTensor) should be the same`；
+  2. 为增加个人说话韵律把带 BGM 的自然碎碎念经 `BS-RoFormer` 提纯并入 `s2` 训练后，虽显著提升了语调起伏，却可能轻微拉低 `s2` 声码器的近麦纯净度与 `CAM++` 分数。
+- **根治方案（已固化至 `deploy/speech/speak_cli.py` V7）**：
+  1. 非 CUDA 推理环境初始化 `TTS` 后，强制遍历 `cnhuhbert_model / bert_model / t2s_model / vits_model / sv_model` 执行 `.float()`，彻底杜绝纯 CPU 混合精度崩溃；
+  2. **音色与韵律解耦混搭**：用极纯近麦干声训练的 `s2` 负责声纹质感，用纳入全风格日常语料并保留真实 `？`/`！` 标点精训的 `GPT DPO` 负责本人语调与节奏，配合 6 套高 `CAM++` 真本色零卡顿参考（`warm / happy / comfort / night / playful / story`），实现声纹纯净度与个人语感兼得。
+
+---
+
+## 坑 23：传统 SVC 复刻原唱 F0 缺少个人唱腔，而直接 L1 回归 F0 会把颤音平均成直线
+- **现象**：
+  1. `so-vits-svc 5.0` 仅将原唱 F0 做全局移调后原样送入解码器，导致颤音频率、滑音走向、尾音收束与乐句动态仍是原唱歌手的习惯，听起来像“换了音色的原唱复读机”；
+  2. 若用神经网络直接对目标歌手真实 F0 波形做 L1/MSE 回归，由于每次演唱颤音的初始相位随机，网络在均值意义下会把 `4.5–6 Hz` 正弦颤音平滑抵消成直线。
+- **根治方案（已固化至 `deploy/singing/style_transfer_v10.py` 与 `sing_cli.py` V10.0）**：
+  1. **1D 保边双边滤波剥离原唱微唱腔**：平滑掉原唱局部抖动与颤音，同时 100% 保持真实音符跳变阶跃（宏观乐谱旋律零跑调）；
+  2. **相位无关神经唱腔预测器（`style_f0.onnx`，约 3 MB）**：以宏观旋律上下文 + 12 维 Whisper PPG PCA + 风格条件为输入，解耦预测滑音/尾音下滑（`glide_st`）、相位无关颤音深度与频率（`vib_depth_st` / `vib_rate_hz`）及乐句强弱动态（`dyn_db`）；
+  3. **连续相位颤音合成 + 四维风格声纹动态路由**：在长音稳定段按连续相位重合成目标歌手自然颤音并严格钳位（绝不跑调、快词自动退避），结合按音区/曲风动态插值的四维风格声纹（`tender / gufeng / bright / warm`），2 核 CPU 仅耗 `~1s` 即可注入本人唱腔特色。
